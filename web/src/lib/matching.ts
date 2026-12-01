@@ -1,0 +1,191 @@
+/**
+ * Match abbreviated receipt text ("DUTCH LADY FULL CRM 1L") to the names the
+ * household typed into their list ("Full cream milk").
+ *
+ * Signals, strongest first:
+ *  1. learned aliases (confirmed on an earlier receipt)
+ *  2. token similarity with abbreviation + prefix awareness
+ *  3. a small Malay <-> English grocery dictionary
+ */
+
+/** Must stay identical to the SQL in confirm_receipt(). */
+export function receiptKey(raw: string): string {
+  return raw.replace(/[^A-Za-z0-9]+/g, " ").toLowerCase();
+}
+
+const SYNONYMS: Record<string, string[]> = {
+  telur: ["egg", "eggs"],
+  susu: ["milk"],
+  roti: ["bread"],
+  gula: ["sugar"],
+  beras: ["rice"],
+  nasi: ["rice"],
+  minyak: ["oil"],
+  ayam: ["chicken"],
+  ikan: ["fish"],
+  udang: ["prawn", "prawns", "shrimp"],
+  daging: ["beef", "meat"],
+  bawang: ["onion", "onions"],
+  tepung: ["flour"],
+  garam: ["salt"],
+  sabun: ["soap"],
+  kopi: ["coffee"],
+  teh: ["tea"],
+  sayur: ["vegetable", "vegetables", "veg"],
+  pisang: ["banana", "bananas"],
+  epal: ["apple", "apples"],
+  oren: ["orange", "oranges"],
+  air: ["water"],
+  mee: ["noodle", "noodles"],
+  mi: ["noodle", "noodles"],
+  kicap: ["soy", "sauce"],
+  sos: ["sauce"],
+  cili: ["chili", "chilli"],
+  lada: ["pepper"],
+  kentang: ["potato", "potatoes"],
+  tomato: ["tomatoes"],
+  mentega: ["butter"],
+  keju: ["cheese"],
+  tisu: ["tissue", "tissues"],
+  ubat: ["medicine"],
+  pencuci: ["detergent", "cleaner"],
+  cream: ["crm"],
+  fresh: ["frsh"],
+  chocolate: ["choc", "coklat"],
+  coklat: ["chocolate", "choc"],
+};
+// make the dictionary symmetric
+for (const [k, vs] of Object.entries(SYNONYMS)) {
+  for (const v of vs) {
+    const back = (SYNONYMS[v] ??= []);
+    if (!back.includes(k)) back.push(k);
+  }
+}
+
+const SIZE_TOKEN = /^\d+(?:[.,]\d+)?(?:g|gm|kg|ml|l|ltr|s|pcs|pc|x)?$/;
+const STOP = new Set(["the", "a", "of", "and", "dan", "with", "fresh", "pack", "pkt", "btl", "ea"]);
+
+function tokens(s: string): string[] {
+  return receiptKey(s)
+    .split(" ")
+    .filter((t) => t.length > 0 && !SIZE_TOKEN.test(t) && !STOP.has(t));
+}
+
+function skeleton(t: string): string {
+  // consonant skeleton: "cream" -> "crm", "chocolate" -> "chclt"
+  return t[0] + t.slice(1).replace(/[aeiou]/g, "");
+}
+
+function bigrams(s: string): string[] {
+  const out: string[] = [];
+  for (let i = 0; i < s.length - 1; i++) out.push(s.slice(i, i + 2));
+  return out;
+}
+
+function dice(a: string, b: string): number {
+  if (a.length < 2 || b.length < 2) return a === b ? 1 : 0;
+  const A = bigrams(a);
+  const B = new Map<string, number>();
+  for (const g of bigrams(b)) B.set(g, (B.get(g) ?? 0) + 1);
+  let hit = 0;
+  for (const g of A) {
+    const n = B.get(g) ?? 0;
+    if (n > 0) {
+      hit++;
+      B.set(g, n - 1);
+    }
+  }
+  return (2 * hit) / (A.length + bigrams(b).length);
+}
+
+function tokenSim(a: string, b: string): number {
+  if (a === b) return 1;
+  if (SYNONYMS[a]?.includes(b)) return 0.95;
+  const [short, long] = a.length <= b.length ? [a, b] : [b, a];
+  if (short.length >= 3 && long.startsWith(short)) return 0.9;
+  if (short.length >= 2 && short[0] === long[0]) {
+    // abbreviation: CRM ~ cream, BRD ~ bread
+    const sk = skeleton(long);
+    if (sk === short || (short.length >= 3 && sk.startsWith(short))) return 0.85;
+  }
+  return dice(a, b) * 0.8;
+}
+
+function coverage(from: string[], to: string[]): number {
+  if (from.length === 0 || to.length === 0) return 0;
+  let sum = 0;
+  for (const f of from) {
+    let best = 0;
+    for (const t of to) best = Math.max(best, tokenSim(f, t));
+    sum += best;
+  }
+  return sum / from.length;
+}
+
+export function score(itemName: string, receiptName: string): number {
+  const it = tokens(itemName);
+  const rt = tokens(receiptName);
+  // how much of what the user typed appears on the receipt matters most;
+  // receipts carry brand names the user never typed, so weight that side less
+  return 0.75 * coverage(it, rt) + 0.25 * coverage(rt, it);
+}
+
+export function prettify(raw: string): string {
+  return raw
+    .toLowerCase()
+    .replace(/\s+/g, " ")
+    .trim()
+    .replace(/\b([a-z])/g, (m) => m.toUpperCase());
+}
+
+export interface MatchInput {
+  lines: { raw_name: string; is_discount: boolean }[];
+  items: { id: string; name: string }[];
+  aliases: Map<string, string>; // receiptKey -> item_name
+}
+
+export interface MatchResult {
+  matched_item_id: string | null;
+  match_score: number | null;
+  item_name: string;
+}
+
+export const MATCH_THRESHOLD = 0.5;
+
+/** Greedy one-to-one assignment of receipt lines to list items. */
+export function matchLines({ lines, items, aliases }: MatchInput): MatchResult[] {
+  const results: MatchResult[] = lines.map((l) => ({
+    matched_item_id: null,
+    match_score: null,
+    item_name: aliases.get(receiptKey(l.raw_name)) ?? prettify(l.raw_name),
+  }));
+
+  const pairs: { li: number; ii: number; s: number }[] = [];
+  lines.forEach((line, li) => {
+    if (line.is_discount) return;
+    const alias = aliases.get(receiptKey(line.raw_name));
+    items.forEach((item, ii) => {
+      let s = score(item.name, line.raw_name);
+      if (alias) {
+        if (alias.toLowerCase() === item.name.toLowerCase()) s = 1;
+        else s = Math.max(s, score(item.name, alias));
+      }
+      if (s >= MATCH_THRESHOLD) pairs.push({ li, ii, s });
+    });
+  });
+
+  pairs.sort((a, b) => b.s - a.s);
+  const usedLine = new Set<number>();
+  const usedItem = new Set<number>();
+  for (const p of pairs) {
+    if (usedLine.has(p.li) || usedItem.has(p.ii)) continue;
+    usedLine.add(p.li);
+    usedItem.add(p.ii);
+    results[p.li] = {
+      matched_item_id: items[p.ii].id,
+      match_score: Math.round(p.s * 100) / 100,
+      item_name: items[p.ii].name,
+    };
+  }
+  return results;
+}

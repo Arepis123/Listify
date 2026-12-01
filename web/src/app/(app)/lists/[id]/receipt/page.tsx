@@ -1,0 +1,39 @@
+import { notFound } from "next/navigation";
+import { requireHousehold } from "@/lib/household";
+import type { List, ListItem, Receipt, ReceiptLine } from "@/lib/types";
+import { ReceiptFlow } from "./receipt-flow";
+
+export default async function ReceiptPage(props: PageProps<"/lists/[id]/receipt">) {
+  const { id } = await props.params;
+  const { supabase, household } = await requireHousehold();
+
+  const [{ data: list }, { data: receipts }, { data: items }] = await Promise.all([
+    supabase.from("lists").select("*").eq("id", id).maybeSingle(),
+    supabase.from("receipts").select("*").eq("list_id", id).order("created_at", { ascending: false }).limit(1),
+    supabase.from("list_items").select("*").eq("list_id", id).order("position"),
+  ]);
+  if (!list) notFound();
+  const receipt = (receipts?.[0] ?? null) as Receipt | null;
+
+  let lines: ReceiptLine[] = [];
+  let imageUrl: string | null = null;
+  if (receipt) {
+    const { data } = await supabase.from("receipt_lines").select("*").eq("receipt_id", receipt.id).order("position");
+    lines = (data ?? []) as ReceiptLine[];
+    if (receipt.storage_path) {
+      const { data: s } = await supabase.storage.from("receipts").createSignedUrl(receipt.storage_path, 3600);
+      imageUrl = s?.signedUrl ?? null;
+    }
+  }
+
+  return (
+    <ReceiptFlow
+      list={list as List}
+      items={(items ?? []) as ListItem[]}
+      initialReceipt={receipt}
+      initialLines={lines}
+      imageUrl={imageUrl}
+      keepImages={household.keep_receipt_images}
+    />
+  );
+}

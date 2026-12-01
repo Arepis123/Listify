@@ -1,0 +1,89 @@
+export type ListStatus = "planning" | "shopping" | "done";
+export type ReceiptStatus = "uploaded" | "processing" | "review" | "confirmed" | "failed";
+
+export interface Household {
+  id: string;
+  name: string;
+  invite_code: string;
+  keep_receipt_images: boolean;
+}
+
+export interface Member {
+  household_id: string;
+  user_id: string;
+  display_name: string;
+  role: "owner" | "member";
+}
+
+export interface List {
+  id: string;
+  household_id: string;
+  title: string;
+  status: ListStatus;
+  store_name: string | null;
+  created_at: string;
+  completed_at: string | null;
+}
+
+export interface ListItem {
+  id: string;
+  list_id: string;
+  household_id: string;
+  name: string;
+  quantity: number;
+  unit: string | null;
+  note: string | null;
+  checked: boolean;
+  checked_by: string | null;
+  checked_at: string | null;
+  unit_price: number | null;
+  line_total: number | null;
+  position: number;
+  created_at: string;
+}
+
+export interface Receipt {
+  id: string;
+  household_id: string;
+  list_id: string | null;
+  storage_path: string | null;
+  status: ReceiptStatus;
+  store_name: string | null;
+  purchased_at: string | null;
+  total: number | null;
+  error: string | null;
+  created_at: string;
+  confirmed_at: string | null;
+}
+
+export interface ReceiptLine {
+  id: string;
+  receipt_id: string;
+  household_id: string;
+  position: number;
+  raw_name: string;
+  item_name: string | null;
+  quantity: number;
+  unit_price: number | null;
+  line_total: number;
+  is_discount: boolean;
+  matched_item_id: string | null;
+  match_score: number | null;
+  excluded: boolean;
+}
+
+/** Shape returned by the Python OCR service */
+export interface OcrResult {
+  store_name: string | null;
+  purchased_at: string | null;
+  total: number | null;
+  items_sum: number;
+  raw_text: string;
+  lines: {
+    raw_name: string;
+    quantity: number;
+    unit_price: number | null;
+    line_total: number;
+    is_discount: boolean;
+  }[];
+}

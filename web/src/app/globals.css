@@ -1,0 +1,100 @@
+@import "tailwindcss";
+@plugin "daisyui" {
+  themes: false;
+}
+
+/* Fresh-green grocery themes. Light by default, dark follows the phone setting. */
+@plugin "daisyui/theme" {
+  name: "listify";
+  default: true;
+  prefersdark: false;
+  color-scheme: light;
+  --color-base-100: oklch(100% 0 0);
+  --color-base-200: oklch(97.5% 0.006 140);
+  --color-base-300: oklch(91% 0.012 140);
+  --color-base-content: oklch(23% 0.02 145);
+  --color-primary: oklch(52% 0.12 152);
+  --color-primary-content: oklch(98% 0.02 152);
+  --color-secondary: oklch(70% 0.14 65);
+  --color-secondary-content: oklch(25% 0.05 65);
+  --color-accent: oklch(75% 0.13 120);
+  --color-accent-content: oklch(25% 0.05 120);
+  --color-neutral: oklch(30% 0.02 145);
+  --color-neutral-content: oklch(96% 0.01 145);
+  --color-info: oklch(68% 0.13 235);
+  --color-info-content: oklch(22% 0.05 235);
+  --color-success: oklch(62% 0.15 150);
+  --color-success-content: oklch(98% 0.02 150);
+  --color-warning: oklch(80% 0.16 80);
+  --color-warning-content: oklch(30% 0.08 60);
+  --color-error: oklch(58% 0.2 25);
+  --color-error-content: oklch(98% 0.01 25);
+  --radius-selector: 2rem;
+  --radius-field: 0.75rem;
+  --radius-box: 1rem;
+  --size-selector: 0.25rem;
+  --size-field: 0.25rem;
+  --border: 1px;
+  --depth: 0;
+  --noise: 0;
+}
+
+@plugin "daisyui/theme" {
+  name: "listify-dark";
+  default: false;
+  prefersdark: true;
+  color-scheme: dark;
+  --color-base-100: oklch(22% 0.012 150);
+  --color-base-200: oklch(18% 0.01 150);
+  --color-base-300: oklch(30% 0.015 150);
+  --color-base-content: oklch(93% 0.01 140);
+  --color-primary: oklch(72% 0.14 152);
+  --color-primary-content: oklch(20% 0.04 152);
+  --color-secondary: oklch(75% 0.13 65);
+  --color-secondary-content: oklch(22% 0.05 65);
+  --color-accent: oklch(78% 0.12 120);
+  --color-accent-content: oklch(22% 0.05 120);
+  --color-neutral: oklch(32% 0.015 150);
+  --color-neutral-content: oklch(93% 0.01 140);
+  --color-info: oklch(72% 0.12 235);
+  --color-info-content: oklch(20% 0.05 235);
+  --color-success: oklch(72% 0.14 150);
+  --color-success-content: oklch(20% 0.04 150);
+  --color-warning: oklch(82% 0.14 80);
+  --color-warning-content: oklch(25% 0.06 60);
+  --color-error: oklch(70% 0.17 25);
+  --color-error-content: oklch(20% 0.05 25);
+  --radius-selector: 2rem;
+  --radius-field: 0.75rem;
+  --radius-box: 1rem;
+  --size-selector: 0.25rem;
+  --size-field: 0.25rem;
+  --border: 1px;
+  --depth: 0;
+  --noise: 0;
+}
+
+@theme inline {
+  --font-sans: var(--font-geist-sans);
+}
+
+html {
+  -webkit-tap-highlight-color: transparent;
+}
+
+body {
+  font-family: var(--font-sans), system-ui, sans-serif;
+}
+
+/* iPhone: Safari zooms into any field with text smaller than 16px — prevent it */
+@media (pointer: coarse) {
+  input,
+  select,
+  textarea {
+    font-size: max(16px, 1em) !important;
+  }
+}
+
+html {
+  -webkit-text-size-adjust: 100%;
+}

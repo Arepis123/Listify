@@ -1,0 +1,98 @@
+"""Run: python -m pytest  (or simply: python test_parser.py)"""
+from receipt_parser import group_rows, parse_rows
+
+
+def _box(x0, y0, x1, y1, text):
+    return ([[x0, y0], [x1, y0], [x1, y1], [x0, y1]], text, 0.9)
+
+
+def test_group_rows_joins_name_and_price():
+    boxes = [
+        _box(300, 102, 360, 118, "6.98"),
+        _box(10, 100, 200, 120, "MILO 1KG"),
+        _box(10, 130, 150, 150, "ROTI GARDENIA"),
+        _box(300, 131, 360, 149, "4.20"),
+    ]
+    assert group_rows(boxes) == ["MILO 1KG 6.98", "ROTI GARDENIA 4.20"]
+
+
+def test_typical_supermarket_receipt():
+    rows = [
+        "LOTUS'S STORES (MALAYSIA) SDN BHD",
+        "Co. No 199401004484",
+        "Tel: 03-1234 5678",
+        "Date: 28/11/2026 18:42",
+        "9555012345678 GARDENIA ORIGINAL 400G 4.20 S",
+        "DUTCH LADY FULL CRM 1L 2 X 7.49 14.98 Z",
+        "TELUR GRED A 30S 14.50 Z",
+        "BANANA",
+        "0.532 KG X 6.90 3.67 Z",
+        "PROMO DISC -1.00",
+        "DETERGENT DYNAMO 2.7KG",
+        "28.90 S",
+        "SUBTOTAL 64.25",
+        "SST 6% 1.99",
+        "ROUNDING ADJ -0.04",
+        "TOTAL 66.20",
+        "CASH 100.00",
+        "CHANGE 33.80",
+        "THANK YOU",
+    ]
+    r = parse_rows(rows)
+    assert r.store_name == "LOTUS'S STORES (MALAYSIA) SDN BHD"
+    assert r.purchased_at == "2026-11-28"
+    assert r.total == 66.20
+    got = [(l.raw_name, l.quantity, l.unit_price, l.line_total, l.is_discount) for l in r.lines]
+    assert got == [
+        ("GARDENIA ORIGINAL 400G", 1.0, None, 4.20, False),
+        ("DUTCH LADY FULL CRM 1L", 2.0, 7.49, 14.98, False),
+        ("TELUR GRED A 30S", 1.0, None, 14.50, False),
+        ("BANANA", 0.532, 6.90, 3.67, False),
+        ("PROMO DISC", 1.0, None, -1.00, True),
+        ("DETERGENT DYNAMO 2.7KG", 1.0, None, 28.90, False),
+    ], got
+
+
+def test_qty_line_after_item():
+    rows = [
+        "MYDIN",
+        "MAGGI KARI 5S 5.80",
+        "  2 @ 2.90",
+        "SUGAR 1KG 2.85",
+        "TOTAL RM 8.65",
+    ]
+    r = parse_rows(rows)
+    assert [(l.raw_name, l.quantity, l.unit_price, l.line_total) for l in r.lines] == [
+        ("MAGGI KARI 5S", 2.0, 2.90, 5.80),
+        ("SUGAR 1KG", 1.0, None, 2.85),
+    ]
+    assert r.total == 8.65
+
+
+def test_qty_line_before_item():
+    rows = ["2 X 3.50", "COCA COLA 1.5L 7.00", "Jumlah 7.00"]
+    r = parse_rows(rows)
+    assert [(l.raw_name, l.quantity, l.unit_price, l.line_total) for l in r.lines] == [
+        ("COCA COLA 1.5L", 2.0, 3.50, 7.00),
+    ]
+    assert r.total == 7.00
+
+
+def test_total_savings_not_total_and_incl_sst_wins():
+    rows = [
+        "AEON",
+        "APPLE FUJI 9.90",
+        "TOTAL SAVINGS 2.00",
+        "TOTAL EXCL SST 9.90",
+        "TOTAL INCL SST 10.50",
+    ]
+    r = parse_rows(rows)
+    assert [l.raw_name for l in r.lines] == ["APPLE FUJI"]
+    assert r.total == 10.50
+
+
+if __name__ == "__main__":
+    for name, fn in list(globals().items()):
+        if name.startswith("test_"):
+            fn()
+            print("ok", name)
