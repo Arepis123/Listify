@@ -185,6 +185,7 @@ class ReceiptLine:
     unit_price: Optional[float]
     line_total: float
     is_discount: bool = False
+    unit: Optional[str] = None  # "kg" when sold by weight (quantity = kg, unit_price = per kg)
 
 
 @dataclass
@@ -230,12 +231,23 @@ def _find_store(rows: List[str]) -> Optional[str]:
     return None
 
 
+def _weighed(qty: float, unit: Optional[str], unit_price: float) -> Tuple[float, float, Optional[str]]:
+    """Weights are kept in kg: "385 G X 5.99" -> 0.385 kg (scales print the price per kg).
+    A fractional count with no unit ("0.532 X 6.90") can only be a weight."""
+    u = (unit or "").upper()
+    if u == "G":
+        return round(qty / 1000, 3), unit_price, "kg"
+    if u == "KG" or (not u and qty != int(qty)):
+        return qty, unit_price, "kg"
+    return qty, unit_price, None
+
+
 def parse_rows(rows: List[str]) -> ParsedReceipt:
     out = ParsedReceipt(raw_text="\n".join(rows))
     out.store_name = _find_store(rows)
     out.purchased_at = _find_date(rows)
 
-    pending_qty: Optional[Tuple[float, float]] = None  # qty line seen before its item
+    pending_qty: Optional[Tuple[float, float, Optional[str]]] = None  # qty line seen before its item
     pending_name: Optional[str] = None  # name line seen before its price line
     reached_total = False
 
@@ -267,30 +279,33 @@ def parse_rows(rows: List[str]) -> ParsedReceipt:
             before = _clean_name(text[: qm.start()])
             qty = round(float(qm.group("qty").replace(",", ".")), 3)
             unit_price = _money(qm.group("unit_price"))
+            qty, unit_price, unit = _weighed(qty, qm.group("unit"), unit_price)
             tail = text[qm.end():]
             tail_price = re.search(rf"({MONEY})\s*-?\s*[A-Z*]{{0,2}}\s*$", tail, re.IGNORECASE)
             if not re.search(r"[A-Za-z]{2,}", before.replace("RM", "")):
                 total = _money(tail_price.group(1)) if tail_price else round(qty * unit_price, 2)
                 if pending_name:
-                    out.lines.append(ReceiptLine(pending_name, qty, unit_price, total))
+                    out.lines.append(ReceiptLine(pending_name, qty, unit_price, total, unit=unit))
                     pending_name = None
                 elif out.lines and out.lines[-1].quantity == 1 and abs(out.lines[-1].line_total - total) < 0.011:
                     # qty line printed after the item: refine it
                     out.lines[-1].quantity = qty
                     out.lines[-1].unit_price = unit_price
+                    out.lines[-1].unit = unit
                 elif out.lines and out.lines[-1].unit_price is None and not tail_price:
                     out.lines[-1].quantity = qty
                     out.lines[-1].unit_price = unit_price
+                    out.lines[-1].unit = unit
                 elif tail_price:
                     # complete qty line whose item name wasn't readable (OCR missed that row):
                     # keep it so the money isn't lost; the name is filled in later or by the user
-                    out.lines.append(ReceiptLine(UNREADABLE, qty, unit_price, total))
+                    out.lines.append(ReceiptLine(UNREADABLE, qty, unit_price, total, unit=unit))
                 else:
-                    pending_qty = (qty, unit_price)
+                    pending_qty = (qty, unit_price, unit)
                 continue
             # name + qty on same row
             total = _money(tail_price.group(1)) if tail_price else round(qty * unit_price, 2)
-            out.lines.append(ReceiptLine(before, qty, unit_price, total))
+            out.lines.append(ReceiptLine(before, qty, unit_price, total, unit=unit))
             pending_name = None
             continue
 
@@ -308,13 +323,13 @@ def parse_rows(rows: List[str]) -> ParsedReceipt:
             is_discount = is_neg or any(w in name.lower() for w in _DISCOUNT_WORDS)
             if is_discount:
                 price = -abs(price)
-            qty, unit_price = 1.0, None
+            qty, unit_price, unit = 1.0, None, None
             if pending_qty and not is_discount:
                 # only if the numbers agree (3 x 0.95 = 2.85); otherwise it belonged to something else
                 if abs(round(pending_qty[0] * pending_qty[1], 2) - price) < 0.011:
-                    qty, unit_price = pending_qty
+                    qty, unit_price, unit = pending_qty
                 pending_qty = None
-            out.lines.append(ReceiptLine(name, qty, unit_price, price, is_discount))
+            out.lines.append(ReceiptLine(name, qty, unit_price, price, is_discount, unit))
             continue
 
         # text-only row: maybe an item name whose price is on the next row

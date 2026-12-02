@@ -3,6 +3,7 @@ import { Geist } from "next/font/google";
 import { cookies } from "next/headers";
 import { BAR_COLORS, parseTheme, THEME_COOKIE } from "@/lib/theme";
 import { Toaster } from "@/components/ui/sonner";
+import { ServiceWorker } from "@/components/service-worker";
 import "./globals.css";
 
 const geist = Geist({ variable: "--font-sans", subsets: ["latin"] });
@@ -41,6 +42,7 @@ export default async function RootLayout({ children }: Readonly<{ children: Reac
       <body className="min-h-dvh bg-background text-foreground antialiased">
         {children}
         <Toaster theme={pref} position="top-center" />
+        <ServiceWorker />
       </body>
     </html>
   );

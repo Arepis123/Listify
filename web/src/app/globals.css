@@ -212,3 +212,10 @@ html {
     @apply font-sans;
   }
 }
+/* Bottom tab bar. On iPhone the home indicator only needs part of the safe area below it,
+   so the bar uses the inset minus 12px (at least 8px) instead of all 34px. */
+:root {
+  --nav-bar: 3.25rem;
+  --nav-pad: max(0.5rem, calc(env(safe-area-inset-bottom) - 0.75rem));
+  --nav-total: calc(var(--nav-bar) + var(--nav-pad));
+}

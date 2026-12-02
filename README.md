@@ -19,7 +19,17 @@ supabase/     Postgres schema, RLS, storage   → Supabase (free)
    (tuned for Malaysian receipts: RM, SST, rounding, English & Malay).
 5. The web app auto-matches receipt lines to list items (abbreviations like `FULL CRM`,
    Malay ↔ English like `TELUR` → Eggs, and aliases it learns from past receipts).
-6. You review, fix anything, and confirm. Prices land on the list and in Price history.
+6. You review, fix anything, and confirm. Prices land on the list, in Price history and in
+   Spending (per month, by category and store).
+
+**Sold by weight?** Loose produce, meat and fish are priced per kg. When the receipt prints the
+weight (`0.385 KG X 5.99`) it's read automatically; when it only prints the total, type the
+weight from the price sticker on the review screen (`0.385` or `385g`). Once an item has been
+bought by weight, its line asks for the weight every time, and Price history compares it per kg.
+
+**No signal in the shop?** Ticks are saved on the phone and synced when the connection returns,
+and a service worker (`web/public/sw.js`, production builds only) keeps the last copy of each
+list you've opened so the app still reopens offline.
 
 Why the OCR is not on Vercel: Python OCR libraries exceed Vercel's 250 MB function limit.
 
@@ -89,6 +99,8 @@ cd ocr-service && python3 test_parser.py     # receipt parsing
 cd web && npx tsx src/lib/matching.test.ts   # receipt ↔ list matching
 cd web && npx tsx src/lib/categories.test.ts # item → aisle guesses
 cd web && npx tsx src/lib/receipt-lines.test.ts # duplicate scans merged
+cd web && npx tsx src/lib/spending.test.ts   # monthly / category totals
+cd web && npx tsx src/lib/prices.test.ts     # per-kg prices, weights from stickers
 ```
 
 ## Free-tier notes

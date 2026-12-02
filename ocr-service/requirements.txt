@@ -1,6 +1,17 @@
+# Web server (plain uvicorn: the [standard] extras add ~25 MB for no gain at one receipt at a time)
 fastapi==0.115.6
-uvicorn[standard]==0.32.1
+uvicorn==0.32.1
 httpx==0.28.1
 pillow==11.0.0
-numpy<2.3
-rapidocr-onnxruntime==1.4.4
+numpy==2.2.6
+
+# OCR engine. rapidocr-onnxruntime asks for the full opencv-python (GUI support + ~200 MB of
+# system graphics libraries), so it is installed with --no-deps (see Dockerfile) and its
+# dependencies are listed here with the headless OpenCV instead.
+onnxruntime==1.32.0
+opencv-python-headless==5.1.0.95
+pyclipper==1.4.0
+PyYAML==6.0.4
+shapely==2.2.0
+six==1.17.0
+tqdm==4.70.1

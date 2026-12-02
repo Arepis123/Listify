@@ -47,10 +47,11 @@ def test_typical_supermarket_receipt():
         ("GARDENIA ORIGINAL 400G", 1.0, None, 4.20, False),
         ("DUTCH LADY FULL CRM 1L", 2.0, 7.49, 14.98, False),
         ("TELUR GRED A 30S", 1.0, None, 14.50, False),
-        ("BANANA", 0.532, 6.90, 3.67, False),
+        ("BANANA", 0.532, 6.90, 3.67, False),  # weighed: unit "kg"
         ("PROMO DISC", 1.0, None, -1.00, True),
         ("DETERGENT DYNAMO 2.7KG", 1.0, None, 28.90, False),
     ], got
+    assert [l.unit for l in r.lines] == [None, None, None, "kg", None, None]
 
 
 def test_qty_line_after_item():
@@ -130,6 +131,30 @@ def test_name_fixes_leave_real_words_alone():
         assert _clean_name(keep) == keep, keep
     assert _clean_name("BERAS UANGI 5KG") == "BERAS WANGI 5KG"
     assert _clean_name("SAVI") == "SAWI"
+
+
+
+
+def test_weighed_items_keep_kg():
+    rows = [
+        "AEON",
+        "BAWANG MERAH",
+        "0.385 KG X 5.99 2.31",
+        "CILI MERAH 250 G X 12.00 3.00",
+        "HALIA",
+        "0.212 X 9.90 2.10",
+        "DUTCH LADY FULL CRM 1L 2 X 7.49 14.98",
+        "BAWANG PUTIH 2.30",
+        "TOTAL 24.69",
+    ]
+    got = [(l.raw_name, l.quantity, l.unit_price, l.line_total, l.unit) for l in parse_rows(rows).lines]
+    assert got == [
+        ("BAWANG MERAH", 0.385, 5.99, 2.31, "kg"),
+        ("CILI MERAH", 0.25, 12.00, 3.00, "kg"),
+        ("HALIA", 0.212, 9.90, 2.10, "kg"),
+        ("DUTCH LADY FULL CRM 1L", 2.0, 7.49, 14.98, None),
+        ("BAWANG PUTIH", 1.0, None, 2.30, None),  # no weight printed: priced per item
+    ], got
 
 
 if __name__ == "__main__":

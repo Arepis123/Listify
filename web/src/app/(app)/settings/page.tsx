@@ -1,5 +1,6 @@
 import { requireHousehold } from "@/lib/household";
-import { regenerateInvite, signOut } from "../../actions";
+import { regenerateInvite } from "../../actions";
+import { SignOutButton } from "./sign-out-button";
 import { SettingsForm } from "./settings-form";
 import { CopyButton } from "./copy-button";
 import { HouseholdsCard } from "./households-card";
@@ -7,7 +8,10 @@ import { MembersCard } from "./members-card";
 import { ThemePicker } from "@/components/theme-picker";
 import { ListSizePicker } from "./list-size-picker";
 import { LIST_SIZE_COOKIE, parseListSize } from "@/lib/list-size";
-import { Button } from "@/components/ui/button";
+import { Button, buttonVariants } from "@/components/ui/button";
+import Link from "next/link";
+import { KeyRound } from "lucide-react";
+import { cn } from "@/lib/utils";
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card";
 import { CategoriesEditor } from "./categories-editor";
 import type { Category } from "@/lib/types";
@@ -83,9 +87,11 @@ export default async function SettingsPage() {
       <MembersCard householdId={household.id} householdName={household.name} userId={userId}
         members={(members ?? []) as { user_id: string; display_name: string; role: "owner" | "member"; joined_at: string }[]} />
 
-      <form action={signOut}>
-        <Button variant="outline" className="w-full">Sign out</Button>
-      </form>
+      <Link href="/reset-password" className={cn(buttonVariants({ variant: "outline" }), "w-full")}>
+        <KeyRound /> Change password
+      </Link>
+
+      <SignOutButton />
     </main>
   );
 }

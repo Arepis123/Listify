@@ -33,6 +33,7 @@ export async function saveOcrResult(supabase: SupabaseClient, receipt: Receipt, 
       unit_price: l.unit_price,
       line_total: l.line_total,
       is_discount: l.is_discount,
+      unit: l.unit ?? null,
       ...matches[i],
     })),
   );

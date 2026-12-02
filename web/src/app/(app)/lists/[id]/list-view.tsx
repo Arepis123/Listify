@@ -8,8 +8,8 @@ import { createClient } from "@/lib/supabase/client";
 import { money, qty as fmtQty } from "@/lib/format";
 import type { Category, List, ListItem, Receipt } from "@/lib/types";
 import { UNCATEGORISED, guessCategoryFor } from "@/lib/categories";
-import { deleteList } from "../../../actions";
-import { ChevronLeft, Minus, MoreHorizontal, Pencil, Plus, RotateCcw, Tag, Trash2, X } from "lucide-react";
+import { deleteList, duplicateList } from "../../../actions";
+import { ChevronLeft, CloudOff, Copy, Minus, MoreHorizontal, Pencil, Plus, RotateCcw, Tag, Trash2, X } from "lucide-react";
 import {
   Dialog, DialogClose, DialogContent, DialogFooter, DialogHeader, DialogTitle,
 } from "@/components/ui/dialog";
@@ -25,6 +25,10 @@ import {
 import { ConfirmDialog } from "@/components/confirm-dialog";
 import { cn } from "@/lib/utils";
 import { LIST_SIZE_STYLES, type ListSize } from "@/lib/list-size";
+import { keepOcrAwake, pingOcr } from "@/lib/ocr-wake";
+import {
+  type PendingTicks, type Tick, isNetworkFailure, loadPending, sameTick, savePending, withPending,
+} from "@/lib/offline-ticks";
 import {
   DndContext, KeyboardSensor, MouseSensor, TouchSensor, closestCenter, useSensor, useSensors,
   type DragEndEvent,
@@ -89,12 +93,105 @@ export function ListView({ initialList, initialItems, receipt, knownCategories, 
   const [confirmDelete, setConfirmDelete] = useState(false);
   const [renaming, setRenaming] = useState(false);
   const [, startTransition] = useTransition();
+  // stays pending until the new list has opened; then the "Duplicating…" toast goes
+  const [duplicating, startDuplicate] = useTransition();
+  useEffect(() => { if (!duplicating) toast.dismiss("duplicate"); }, [duplicating]);
   const inputRef = useRef<HTMLInputElement>(null);
   // categories picked in this session, so re-adding "milk" lands where you put it
   const learned = useRef<Record<string, string | null>>({});
   const catById = useMemo(() => new Map(categories.map((c) => [c.id, c])), [categories]);
 
   const mode = list.status;
+
+  // ---- ticks made without signal: kept on this phone until they reach the server ----
+  const [pending, setPendingState] = useState<PendingTicks>({});
+  const pendingRef = useRef<PendingTicks>({});
+  const [online, setOnline] = useState(true);
+  const flushing = useRef(false);
+  const pendingCount = Object.keys(pending).length;
+
+  function setPending(next: PendingTicks) {
+    pendingRef.current = next;
+    setPendingState(next);
+    savePending(list.id, next);
+  }
+  /** forget a pending tick once saved — unless it was changed again meanwhile */
+  function settle(id: string, tick: Tick) {
+    if (!sameTick(pendingRef.current[id], tick)) return;
+    const rest = { ...pendingRef.current };
+    delete rest[id];
+    setPending(rest);
+  }
+
+  /** latest rows from the server (realtime misses changes made while we were offline) */
+  async function refetch() {
+    const [{ data: rows }, { data: fresh }] = await Promise.all([
+      supabase.from("list_items").select("*").eq("list_id", list.id),
+      supabase.from("lists").select("*").eq("id", list.id).maybeSingle(),
+    ]);
+    if (rows) setItems(withPending(rows as ListItem[], pendingRef.current));
+    if (fresh) setList(fresh as List);
+  }
+
+  /** send ticks saved on this phone; returns true when none are left */
+  async function flush(): Promise<boolean> {
+    const entries = Object.entries(pendingRef.current);
+    if (!entries.length) return true;
+    if (flushing.current) return false;
+    flushing.current = true;
+    let sent = 0;
+    let stillOffline = false;
+    try {
+      for (const [id, tick] of entries) {
+        const res = await supabase.from("list_items").update(tick).eq("id", id);
+        if (isNetworkFailure(res)) { stillOffline = true; break; }
+        settle(id, tick); // saved, or refused (e.g. item deleted meanwhile): either way, stop retrying
+        if (!res.error) sent++;
+      }
+    } finally {
+      flushing.current = false;
+    }
+    setOnline(!stillOffline);
+    if (sent && !stillOffline) {
+      toast.success(`${sent} tick${sent === 1 ? "" : "s"} synced`);
+      refetch();
+    }
+    return !stillOffline && Object.keys(pendingRef.current).length === 0;
+  }
+
+  useEffect(() => {
+    // ticks left over from last time (app closed or reloaded while offline). Read after
+    // hydration: localStorage doesn't exist on the server.
+    queueMicrotask(() => {
+      setOnline(navigator.onLine); // e.g. reopened from the offline copy
+      const saved = loadPending(list.id);
+      if (!Object.keys(saved).length) return;
+      pendingRef.current = saved;
+      setPendingState(saved);
+      setItems((cur) => withPending(cur, saved));
+      flush();
+    });
+    const goOnline = () => { setOnline(true); flush().then(() => refetch()); };
+    const goOffline = () => setOnline(false);
+    const onVisible = () => { if (document.visibilityState === "visible") flush(); };
+    window.addEventListener("online", goOnline);
+    window.addEventListener("offline", goOffline);
+    document.addEventListener("visibilitychange", onVisible);
+    return () => {
+      window.removeEventListener("online", goOnline);
+      window.removeEventListener("offline", goOffline);
+      document.removeEventListener("visibilitychange", onVisible);
+    };
+    // eslint-disable-next-line react-hooks/exhaustive-deps -- once per list
+  }, [list.id]);
+
+  // iPhones don't always fire "online" when signal returns, so keep retrying while ticks wait
+  useEffect(() => {
+    if (!pendingCount) return;
+    const t = setInterval(() => { flush(); }, 15_000);
+    return () => clearInterval(t);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [pendingCount > 0]);
 
   // ---- live sync with other household members ----
   useEffect(() => {
@@ -105,7 +202,8 @@ export function ListView({ initialList, initialItems, receipt, knownCategories, 
         (payload: RealtimePostgresChangesPayload<ListItem>) => {
           setItems((cur) => {
             if (payload.eventType === "DELETE") return cur.filter((i) => i.id !== (payload.old as ListItem).id);
-            const row = payload.new as ListItem;
+            // a change from someone else must not undo a tick this phone hasn't sent yet
+            const [row] = withPending([payload.new as ListItem], pendingRef.current);
             const exists = cur.some((i) => i.id === row.id);
             return exists ? cur.map((i) => (i.id === row.id ? row : i)) : [...cur, row];
           });
@@ -116,6 +214,10 @@ export function ListView({ initialList, initialItems, receipt, knownCategories, 
       .subscribe();
     return () => { supabase.removeChannel(channel); };
   }, [list.id, supabase]);
+
+  // The free OCR server takes minutes to wake from sleep (and sleeps after 15 idle min). While
+  // shopping, keep it warm so it's ready to read the receipt the moment you reach checkout.
+  useEffect(() => (mode === "shopping" ? keepOcrAwake() : undefined), [mode]);
 
   // grouped by aisle in store-walk order; while shopping, ticked items drop into "In trolley"
   const sections = useMemo<Section[]>(() => {
@@ -186,14 +288,24 @@ export function ListView({ initialList, initialItems, receipt, knownCategories, 
     patchItem(item, { category_id });
   }
 
-  function toggle(item: ListItem) {
+  async function toggle(item: ListItem) {
     if (navigator.vibrate) navigator.vibrate(10);
     const checked = !item.checked;
-    patchItem(item, {
+    const tick: Tick = {
       checked,
       checked_by: checked ? userId : null,
       checked_at: checked ? new Date().toISOString() : null,
-    });
+    };
+    setItems((cur) => cur.map((i) => (i.id === item.id ? { ...i, ...tick } : i)));
+    // saved on the phone first, so it survives losing signal (or the app being closed)
+    setPending({ ...pendingRef.current, [item.id]: tick });
+    const res = await supabase.from("list_items").update(tick).eq("id", item.id);
+    if (isNetworkFailure(res)) { setOnline(false); return; } // stays saved; sent when back online
+    settle(item.id, tick);
+    if (res.error) fail("Couldn't save — try again", () =>
+      setItems((cur) => cur.map((i) => (i.id === item.id ? { ...i, checked: item.checked,
+        checked_by: item.checked_by, checked_at: item.checked_at } : i))));
+    else setOnline(true);
   }
 
   // ---- drag to reorder (planning only) ----
@@ -281,6 +393,11 @@ export function ListView({ initialList, initialItems, receipt, knownCategories, 
 
   async function finishShopping() {
     if (checkedCount === 0) return;
+    pingOcr(); // after a long shop it has likely gone back to sleep: start waking it now
+    if (!(await flush())) {
+      toast.error("No signal yet. Your ticks are saved on this phone — finish once you're back online.");
+      return;
+    }
     await setStatus("done");
     router.push(`/lists/${list.id}/receipt`);
   }
@@ -308,6 +425,22 @@ export function ListView({ initialList, initialItems, receipt, knownCategories, 
             {mode !== "planning" && (
               <DropdownMenuItem onSelect={() => setStatus("planning")}><RotateCcw /> Back to planning</DropdownMenuItem>
             )}
+            {mode === "done" && (
+              // a new plan with what was bought on this trip; this list stays as it is
+              <DropdownMenuItem disabled={duplicating} onSelect={() => {
+                toast.loading("Duplicating…", { id: "duplicate" });
+                startDuplicate(async () => {
+                  let res: Awaited<ReturnType<typeof duplicateList>>;
+                  try {
+                    res = await duplicateList(list.id);
+                  } catch {
+                    res = { error: "Check your connection and try again." };
+                  }
+                  if ("error" in res) { toast.dismiss("duplicate"); toast.error(`Couldn't duplicate this list. ${res.error}`); }
+                  else router.push(`/lists/${res.id}`); // the toast goes once the new list has opened
+                });
+              }}><Copy /> Duplicate</DropdownMenuItem>
+            )}
             <DropdownMenuItem variant="destructive" onSelect={() => setConfirmDelete(true)}><Trash2 /> Delete list</DropdownMenuItem>
           </DropdownMenuContent>
         </DropdownMenu>
@@ -334,6 +467,20 @@ export function ListView({ initialList, initialItems, receipt, knownCategories, 
 
       {mode === "shopping" && items.length > 0 && (
         <Progress value={(checkedCount / items.length) * 100} className="mb-4" aria-label="Shopping progress" />
+      )}
+
+      {(pendingCount > 0 || !online) && (
+        <div role="status" className="bg-muted text-muted-foreground mb-4 flex items-start gap-2.5 rounded-xl px-3 py-2.5 text-sm">
+          <CloudOff className="mt-0.5 size-4 shrink-0" />
+          <p>
+            {!online ? <span className="text-foreground font-medium">No signal. </span> : null}
+            {pendingCount > 0
+              ? online
+                ? `Syncing ${pendingCount} tick${pendingCount === 1 ? "" : "s"}…`
+                : `${pendingCount} tick${pendingCount === 1 ? " is" : "s are"} saved on this phone and will sync when you're back online.`
+              : "You can keep ticking — it will sync when you're back online."}
+          </p>
+        </div>
       )}
 
       {mode !== "done" && (
@@ -385,7 +532,7 @@ export function ListView({ initialList, initialItems, receipt, knownCategories, 
         </div>
       )}
 
-      <div className="sticky bottom-[calc(4.5rem+env(safe-area-inset-bottom))] mt-6 pb-2">
+      <div className="sticky bottom-[calc(var(--nav-total)+0.5rem)] mt-6 pb-2">
         {mode === "planning" && items.length > 0 && (
           <Button size="lg" className="w-full shadow-lg" onClick={() => setStatus("shopping")}>Start shopping</Button>
         )}

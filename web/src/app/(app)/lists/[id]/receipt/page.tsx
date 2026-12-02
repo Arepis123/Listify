@@ -7,10 +7,12 @@ export default async function ReceiptPage(props: PageProps<"/lists/[id]/receipt"
   const { id } = await props.params;
   const { supabase, household } = await requireHousehold();
 
-  const [{ data: list }, { data: receipts }, { data: items }] = await Promise.all([
+  const [{ data: list }, { data: receipts }, { data: items }, { data: weighed }] = await Promise.all([
     supabase.from("lists").select("*").eq("id", id).maybeSingle(),
     supabase.from("receipts").select("*").eq("list_id", id).order("created_at", { ascending: false }).limit(1),
     supabase.from("list_items").select("*").eq("list_id", id).order("position"),
+    // items this household has bought by weight before: their lines ask for the weight
+    supabase.from("price_history").select("item_name").eq("household_id", household.id).eq("unit", "kg").limit(1000),
   ]);
   if (!list) notFound();
   const receipt = (receipts?.[0] ?? null) as Receipt | null;
@@ -34,6 +36,7 @@ export default async function ReceiptPage(props: PageProps<"/lists/[id]/receipt"
       initialLines={lines}
       imageUrl={imageUrl}
       keepImages={household.keep_receipt_images}
+      weighedNames={[...new Set((weighed ?? []).map((w) => (w.item_name as string).trim().toLowerCase()))]}
     />
   );
 }

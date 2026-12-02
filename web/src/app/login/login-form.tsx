@@ -13,15 +13,19 @@ import { TopographyBackground } from "@/components/backgrounds/topography";
 import { ThemePicker } from "@/components/theme-picker";
 import type { ThemePref } from "@/lib/theme";
 
-export function LoginForm({ theme, notice }: { theme: ThemePref; notice?: "confirmed" | "error" }) {
+type Mode = "signin" | "signup" | "reset";
+export type LoginNotice = "confirmed" | "error" | "reset-error";
+
+export function LoginForm({ theme, notice }: { theme: ThemePref; notice?: LoginNotice }) {
   const router = useRouter();
-  const [mode, setMode] = useState<"signin" | "signup">("signin");
+  const [mode, setMode] = useState<Mode>(notice === "reset-error" ? "reset" : "signin");
   const [email, setEmail] = useState("");
   const [password, setPassword] = useState("");
   const [busy, setBusy] = useState(false);
   const [msg, setMsg] = useState<{ kind: "error" | "info"; text: string } | null>(
     notice === "confirmed" ? { kind: "info", text: "Your email is confirmed. Sign in to continue." }
     : notice === "error" ? { kind: "error", text: "That confirmation link has expired or was already used. Try signing in, or sign up again." }
+    : notice === "reset-error" ? { kind: "error", text: "That reset link has expired or was already used, or was opened in a different browser. Request a new one below." }
     : null,
   );
 
@@ -30,6 +34,16 @@ export function LoginForm({ theme, notice }: { theme: ThemePref; notice?: "confi
     setBusy(true);
     setMsg(null);
     const supabase = createClient();
+    if (mode === "reset") {
+      const { error } = await supabase.auth.resetPasswordForEmail(email, {
+        // the email link comes back here, signs in, then opens the "set a new password" page
+        redirectTo: `${window.location.origin}/auth/confirm?next=/reset-password`,
+      });
+      setBusy(false);
+      if (error) return setMsg({ kind: "error", text: error.message });
+      // same message whether or not the address has an account (doesn't reveal who uses Listify)
+      return setMsg({ kind: "info", text: `If ${email} has a Listify account, a reset link is on its way. Open it on this device, in this browser.` });
+    }
     const { data, error } =
       mode === "signin"
         ? await supabase.auth.signInWithPassword({ email, password })
@@ -64,9 +78,11 @@ export function LoginForm({ theme, notice }: { theme: ThemePref; notice?: "confi
       </div>
       <Card>
         <CardHeader>
-          <CardTitle>{mode === "signin" ? "Sign in" : "Create an account"}</CardTitle>
+          <CardTitle>{mode === "signin" ? "Sign in" : mode === "signup" ? "Create an account" : "Reset your password"}</CardTitle>
           <CardDescription>
-            {mode === "signin" ? "Welcome back." : "One account per person; share lists through your household."}
+            {mode === "signin" ? "Welcome back."
+              : mode === "signup" ? "One account per person; share lists through your household."
+              : "We'll email you a link to set a new password."}
           </CardDescription>
         </CardHeader>
         <CardContent>
@@ -76,12 +92,22 @@ export function LoginForm({ theme, notice }: { theme: ThemePref; notice?: "confi
               <Input id="email" type="email" required autoComplete="email"
                 value={email} onChange={(e) => setEmail(e.target.value)} />
             </div>
-            <div className="space-y-2">
-              <Label htmlFor="password">Password</Label>
-              <Input id="password" type="password" required minLength={6}
-                autoComplete={mode === "signin" ? "current-password" : "new-password"}
-                value={password} onChange={(e) => setPassword(e.target.value)} />
-            </div>
+            {mode !== "reset" && (
+              <div className="space-y-2">
+                <div className="flex items-center justify-between">
+                  <Label htmlFor="password">Password</Label>
+                  {mode === "signin" && (
+                    <button type="button" className="text-muted-foreground text-sm underline-offset-4 hover:underline"
+                      onClick={() => { setMode("reset"); setMsg(null); }}>
+                      Forgot password?
+                    </button>
+                  )}
+                </div>
+                <Input id="password" type="password" required minLength={6}
+                  autoComplete={mode === "signin" ? "current-password" : "new-password"}
+                  value={password} onChange={(e) => setPassword(e.target.value)} />
+              </div>
+            )}
             {msg && (
               <Alert variant={msg.kind === "error" ? "destructive" : "default"}>
                 <AlertDescription>{msg.text}</AlertDescription>
@@ -89,11 +115,11 @@ export function LoginForm({ theme, notice }: { theme: ThemePref; notice?: "confi
             )}
             <Button className="w-full" disabled={busy}>
               {busy && <Loader2 className="animate-spin" />}
-              {mode === "signin" ? "Sign in" : "Create account"}
+              {mode === "signin" ? "Sign in" : mode === "signup" ? "Create account" : "Send reset link"}
             </Button>
             <Button type="button" variant="link" className="text-muted-foreground w-full font-normal"
               onClick={() => { setMode(mode === "signin" ? "signup" : "signin"); setMsg(null); }}>
-              {mode === "signin" ? "New here? Create an account" : "Have an account? Sign in"}
+              {mode === "signin" ? "New here? Create an account" : mode === "signup" ? "Have an account? Sign in" : "Back to sign in"}
             </Button>
           </form>
         </CardContent>

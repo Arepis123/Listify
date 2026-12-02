@@ -80,10 +80,14 @@ export interface ReceiptLine {
   unit_price: number | null;
   line_total: number;
   is_discount: boolean;
+  /** "kg" when sold by weight: quantity is the weight and unit_price the price per kg */
+  unit: WeightUnit | null;
   matched_item_id: string | null;
   match_score: number | null;
   excluded: boolean;
 }
+
+export type WeightUnit = "kg";
 
 /** Shape returned by the Python OCR service */
 export interface OcrResult {
@@ -98,5 +102,6 @@ export interface OcrResult {
     unit_price: number | null;
     line_total: number;
     is_discount: boolean;
+    unit?: WeightUnit | null; // older OCR builds don't send it
   }[];
 }

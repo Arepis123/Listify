@@ -1,29 +1,11 @@
 import { ChevronDown, Search, Tag } from "lucide-react";
 import { requireHousehold } from "@/lib/household";
 import { money, shortDate } from "@/lib/format";
+import { type PriceRow, type PriceSummary, rowPrice, summarisePrices } from "@/lib/prices";
+import { formatWeight } from "@/lib/weight";
 import { Input } from "@/components/ui/input";
 import { Collapsible, CollapsibleContent, CollapsibleTrigger } from "@/components/ui/collapsible";
 import { Empty, EmptyDescription, EmptyHeader, EmptyMedia, EmptyTitle } from "@/components/ui/empty";
-
-interface Row {
-  id: string;
-  item_name: string;
-  raw_name: string;
-  quantity: number;
-  unit_price: number | null;
-  line_total: number;
-  store_name: string | null;
-  purchased_at: string | null;
-}
-
-interface Summary {
-  name: string;
-  last: Row;
-  min: number;
-  max: number;
-  count: number;
-  history: Row[];
-}
 
 export default async function PricesPage(props: PageProps<"/prices">) {
   const { q } = (await props.searchParams) as { q?: string };
@@ -32,7 +14,7 @@ export default async function PricesPage(props: PageProps<"/prices">) {
 
   let req = supabase
     .from("price_history")
-    .select("id, item_name, raw_name, quantity, unit_price, line_total, store_name, purchased_at")
+    .select("id, item_name, raw_name, quantity, unit_price, line_total, store_name, purchased_at, unit")
     .eq("household_id", household.id)
     .order("purchased_at", { ascending: false })
     .limit(500);
@@ -42,20 +24,7 @@ export default async function PricesPage(props: PageProps<"/prices">) {
   }
   const { data } = await req;
 
-  const groups = new Map<string, Summary>();
-  for (const r of (data ?? []) as Row[]) {
-    const key = r.item_name.trim().toLowerCase();
-    const price = Number(r.unit_price ?? r.line_total);
-    const g = groups.get(key);
-    if (!g) groups.set(key, { name: r.item_name, last: r, min: price, max: price, count: 1, history: [r] });
-    else {
-      g.min = Math.min(g.min, price);
-      g.max = Math.max(g.max, price);
-      g.count++;
-      if (g.history.length < 6) g.history.push(r);
-    }
-  }
-  const summaries = [...groups.values()].sort((a, b) => b.count - a.count || a.name.localeCompare(b.name));
+  const summaries = summarisePrices((data ?? []) as PriceRow[]);
 
   return (
     <main className="px-4 pt-6">
@@ -84,25 +53,23 @@ export default async function PricesPage(props: PageProps<"/prices">) {
                   <div className="min-w-0 flex-1">
                     <p className="truncate font-medium">{s.name}</p>
                     <p className="text-muted-foreground text-sm">
-                      {s.count}× bought{s.count > 1 && s.min !== s.max ? ` · ${money(s.min)}–${money(s.max)}` : ""}
+                      {s.count}× bought
+                      {s.min !== s.max && (
+                        <> · <span className="whitespace-nowrap">{money(s.min)}–{money(s.max)}{s.weighed ? "/kg" : ""}</span></>
+                      )}
                     </p>
                   </div>
                   <div className="text-right">
-                    <p className="font-semibold tabular-nums">{money(s.last.unit_price ?? s.last.line_total)}</p>
+                    <p className="font-semibold tabular-nums">
+                      {money(s.lastPrice)}{s.weighed && <span className="text-muted-foreground text-xs font-normal">/kg</span>}
+                    </p>
                     <p className="text-muted-foreground text-xs">{shortDate(s.last.purchased_at)}</p>
                   </div>
                   <ChevronDown className="text-muted-foreground size-4 shrink-0 transition-transform group-data-[state=open]/price:rotate-180" />
                 </CollapsibleTrigger>
                 <CollapsibleContent>
                   <ul className="bg-muted/40 border-t px-4 py-1 text-sm">
-                    {s.history.map((h) => (
-                      <li key={h.id} className="flex justify-between gap-3 py-1.5">
-                        <span className="text-muted-foreground truncate">
-                          {shortDate(h.purchased_at)}{h.store_name ? ` · ${h.store_name}` : ""}
-                        </span>
-                        <span className="tabular-nums">{money(h.unit_price ?? h.line_total)}</span>
-                      </li>
-                    ))}
+                    {s.history.map((h) => <HistoryRow key={h.id} row={h} weighed={s.weighed} />)}
                   </ul>
                 </CollapsibleContent>
               </Collapsible>
@@ -111,5 +78,32 @@ export default async function PricesPage(props: PageProps<"/prices">) {
         </ul>
       )}
     </main>
+  );
+}
+
+/** One purchase. For items sold by weight: what was paid for how much, and the price per kg. */
+function HistoryRow({ row, weighed }: { row: PriceRow; weighed: PriceSummary["weighed"] }) {
+  const where = `${shortDate(row.purchased_at)}${row.store_name ? ` · ${row.store_name}` : ""}`;
+  if (!weighed) {
+    return (
+      <li className="flex justify-between gap-3 py-1.5">
+        <span className="text-muted-foreground truncate">{where}</span>
+        <span className="tabular-nums">{money(rowPrice(row))}</span>
+      </li>
+    );
+  }
+  const kg = row.unit === "kg";
+  return (
+    <li className="flex justify-between gap-3 py-1.5">
+      <span className="min-w-0">
+        <span className="text-muted-foreground block truncate">{where}</span>
+        <span className="text-muted-foreground/80 block text-xs tabular-nums">
+          {kg ? `${formatWeight(row.quantity)} for ${money(row.line_total)}` : "Weight not recorded"}
+        </span>
+      </span>
+      <span className="shrink-0 tabular-nums">
+        {kg ? <>{money(rowPrice(row))}<span className="text-muted-foreground text-xs">/kg</span></> : money(row.line_total)}
+      </span>
+    </li>
   );
 }

@@ -13,7 +13,7 @@ function unitPriceOf(l: Line): number {
 /**
  * Cashiers often scan the same product several times, so it is printed as several identical lines
  * ("MILO 1KG 6.98" ×3). Combine lines with the same name *and* the same unit price into one,
- * adding up quantity and total. The merged line keeps the position of its first occurrence.
+ * adding up quantity (or weight) and total. The merged line keeps the position of its first occurrence.
  *
  * Not merged: discount lines (each one belongs to the item above it), and the same name at a
  * different price (e.g. one at promo price) — those stay separate so nothing is hidden.
@@ -24,7 +24,7 @@ export function mergeDuplicateLines(lines: Line[]): Line[] {
   for (const l of lines) {
     if (l.is_discount || l.line_total <= 0) { out.push(l); continue; }
     // spaces ignored: OCR sometimes drops one ("CAPLILI F" vs "CAP LILI F")
-    const key = `${receiptKey(l.raw_name).replace(/\s+/g, "")}|${unitPriceOf(l).toFixed(2)}`;
+    const key = `${receiptKey(l.raw_name).replace(/\s+/g, "")}|${unitPriceOf(l).toFixed(2)}|${l.unit ?? ""}`;
     const at = byKey.get(key);
     if (at === undefined) {
       byKey.set(key, out.length);

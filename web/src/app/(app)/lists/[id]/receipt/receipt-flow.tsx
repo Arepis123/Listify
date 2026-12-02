@@ -4,10 +4,12 @@ import Link from "next/link";
 import { useEffect, useMemo, useRef, useState } from "react";
 import { useRouter } from "next/navigation";
 import { createClient } from "@/lib/supabase/client";
+import { keepOcrAwake, pingOcr } from "@/lib/ocr-wake";
 import { compressReceipt } from "@/lib/image";
 import { money, qty as fmtQty, shortDate } from "@/lib/format";
 import type { List, ListItem, Receipt, ReceiptLine } from "@/lib/types";
-import { AlertTriangle, Camera, CheckCircle2, ChevronLeft, Hourglass, ImageIcon, Loader2, RefreshCw } from "lucide-react";
+import { formatWeight, parseWeight, perKg } from "@/lib/weight";
+import { AlertTriangle, Camera, CheckCircle2, ChevronLeft, Hourglass, ImageIcon, Loader2, RefreshCw, Weight } from "lucide-react";
 import { toast } from "sonner";
 import type { RealtimePostgresChangesPayload } from "@supabase/supabase-js";
 import { Alert, AlertDescription } from "@/components/ui/alert";
@@ -27,6 +29,8 @@ interface Props {
   initialLines: ReceiptLine[];
   imageUrl: string | null;
   keepImages: boolean;
+  /** lower-case names of items this household has bought by weight before */
+  weighedNames: string[];
 }
 
 type Phase = "idle" | "compressing" | "uploading" | "waking" | "sending";
@@ -59,7 +63,7 @@ function minutesSince(iso: string | null, now: number): number {
   return iso ? Math.max(0, Math.floor((now - new Date(iso).getTime()) / 60000)) : 0;
 }
 
-export function ReceiptFlow({ list, items, initialReceipt, initialLines, imageUrl, keepImages }: Props) {
+export function ReceiptFlow({ list, items, initialReceipt, initialLines, imageUrl, keepImages, weighedNames }: Props) {
   const supabase = createClient();
   const router = useRouter();
   const [receipt, setReceipt] = useState(initialReceipt);
@@ -77,10 +81,11 @@ export function ReceiptFlow({ list, items, initialReceipt, initialLines, imageUr
     if (initialReceipt?.status === "failed") setError(initialReceipt.error);
   }
 
-  // start waking the OCR server as soon as the screen opens
-  useEffect(() => {
-    if (!initialReceipt || initialReceipt.status !== "confirmed") fetch("/api/ocr/wake").catch(() => {});
-  }, [initialReceipt]);
+  // Wake the OCR server as soon as this screen opens, and keep it awake while it waits for the
+  // photo: people often finish shopping, drive home, and only then scan the receipt. (While a
+  // receipt is being read, the OCR server keeps itself awake.)
+  const awaitingPhoto = receipt?.status !== "confirmed" && receipt?.status !== "processing";
+  useEffect(() => (awaitingPhoto ? keepOcrAwake() : undefined), [awaitingPhoto]);
 
   // the result arrives in the background: listen for this receipt changing
   const receiptId = receipt?.id;
@@ -266,6 +271,7 @@ export function ReceiptFlow({ list, items, initialReceipt, initialLines, imageUr
           items={items}
           imageUrl={imageUrl}
           keepImages={keepImages}
+          weighedNames={weighedNames}
           onRescan={() => scan(receipt.id)}
           onReplace={onFile}
         />
@@ -280,7 +286,8 @@ function FileButton({ children, onFile, capture, variant = "default", size = "lg
   variant?: "default" | "outline"; size?: "default" | "lg";
 }) {
   return (
-    <label className={cn(buttonVariants({ variant, size }), "w-full cursor-pointer")}>
+    // tapping to take/choose the photo: wake the reader while the camera is open
+    <label className={cn(buttonVariants({ variant, size }), "w-full cursor-pointer")} onClick={pingOcr}>
       {children}
       <input type="file" accept="image/*" capture={capture ? "environment" : undefined} className="sr-only"
         onChange={(e) => e.target.files?.[0] && onFile(e.target.files[0])} />
@@ -310,9 +317,9 @@ function Uploader({ onFile, hasImage }: { onFile: (f: File) => void; hasImage: b
 
 const NEW_ITEM = "__new__";
 
-function ReviewEditor({ receipt, initialLines, items, imageUrl, keepImages, onRescan, onReplace }: {
+function ReviewEditor({ receipt, initialLines, items, imageUrl, keepImages, weighedNames, onRescan, onReplace }: {
   receipt: Receipt; initialLines: ReceiptLine[]; items: ListItem[]; imageUrl: string | null;
-  keepImages: boolean; onRescan: () => void; onReplace: (f: File) => void;
+  keepImages: boolean; weighedNames: string[]; onRescan: () => void; onReplace: (f: File) => void;
 }) {
   const supabase = createClient();
   const router = useRouter();
@@ -340,6 +347,36 @@ function ReviewEditor({ receipt, initialLines, items, imageUrl, keepImages, onRe
 
   function update(id: string, patch: Partial<ReceiptLine>) {
     setLines((cur) => cur.map((l) => (l.id === id ? { ...l, ...patch } : l)));
+  }
+
+  // Sold by weight: the weight row opens by itself for lines the receipt weighed and for items
+  // bought by weight before (so "Bawang merah" asks for its weight every time once it's been
+  // entered once); any other line can open it with the scale button.
+  const weighed = useMemo(() => new Set(weighedNames), [weighedNames]);
+  const [weightOpen, setWeightOpen] = useState<Record<string, boolean>>({});
+  const [weightText, setWeightText] = useState<Record<string, string>>({});
+  const nameOf = (l: ReceiptLine) =>
+    (l.item_name || items.find((i) => i.id === l.matched_item_id)?.name || l.raw_name).trim().toLowerCase();
+  const showWeight = (l: ReceiptLine) =>
+    !l.is_discount && (weightOpen[l.id] ?? (l.unit === "kg" || weighed.has(nameOf(l))));
+
+  function setWeight(l: ReceiptLine, text: string) {
+    setWeightText((cur) => ({ ...cur, [l.id]: text }));
+    const kg = parseWeight(text);
+    if (kg) {
+      update(l.id, { unit: "kg", quantity: kg, unit_price: perKg(Number(l.line_total) || 0, kg) });
+      return;
+    }
+    // no (valid) weight: back to a per-item price, as it was scanned
+    const orig = initialLines.find((o) => o.id === l.id);
+    update(l.id, orig && orig.unit !== "kg"
+      ? { unit: null, quantity: orig.quantity, unit_price: orig.unit_price }
+      : { unit: null, quantity: 1, unit_price: null });
+  }
+
+  function setPrice(l: ReceiptLine, text: string) {
+    const kg = l.unit === "kg" ? Number(l.quantity) : 0;
+    update(l.id, { line_total: text as unknown as number, ...(kg > 0 ? { unit_price: perKg(Number(text) || 0, kg) } : {}) });
   }
 
   async function confirmReceipt() {
@@ -417,7 +454,7 @@ function ReviewEditor({ receipt, initialLines, items, imageUrl, keepImages, onRe
                 <span className="tabular-nums text-emerald-600 dark:text-emerald-400">{money(l.line_total)}</span>
               </div>
             ) : editing ? (
-              <div className="grid grid-cols-[1fr_auto] gap-2">
+              <div className="grid grid-cols-[1fr_auto_auto] gap-2">
                 <NativeSelect className="w-full min-w-0" aria-label={`Match for ${l.raw_name}`}
                   value={l.matched_item_id ?? NEW_ITEM}
                   onChange={(e) => {
@@ -431,20 +468,49 @@ function ReviewEditor({ receipt, initialLines, items, imageUrl, keepImages, onRe
                   {items.map((i) => <NativeSelectOption key={i.id} value={i.id}>{i.name}</NativeSelectOption>)}
                 </NativeSelect>
                 <Input inputMode="decimal" className="w-24 text-right tabular-nums" aria-label="Price"
-                  value={String(l.line_total)} onChange={(e) => update(l.id, { line_total: e.target.value as unknown as number })} />
+                  value={String(l.line_total)} onChange={(e) => setPrice(l, e.target.value)} />
+                <Button type="button" size="icon" variant={showWeight(l) ? "secondary" : "ghost"}
+                  className={cn(!showWeight(l) && "text-muted-foreground")}
+                  aria-label="Sold by weight" aria-pressed={showWeight(l)}
+                  onClick={() => {
+                    const open = !showWeight(l);
+                    setWeightOpen((cur) => ({ ...cur, [l.id]: open }));
+                    if (!open) setWeight(l, "");
+                  }}>
+                  <Weight />
+                </Button>
                 {!l.matched_item_id && (
-                  <Input className="col-span-2" placeholder="Item name" aria-label="Item name"
+                  <Input className="col-span-3" placeholder="Item name" aria-label="Item name"
                     value={l.item_name ?? ""} onChange={(e) => update(l.id, { item_name: e.target.value })} />
                 )}
-                {Number(l.quantity) !== 1 && (
-                  <p className="text-muted-foreground col-span-2 text-xs">
+                {showWeight(l) && (
+                  <div className="col-span-3 flex items-center gap-2">
+                    <Label htmlFor={`weight-${l.id}`} className="text-muted-foreground shrink-0 font-normal">Weight (kg)</Label>
+                    <Input id={`weight-${l.id}`} inputMode="decimal" placeholder="0.385" className="w-24 text-right tabular-nums"
+                      value={weightText[l.id] ?? (l.unit === "kg" ? String(Number(l.quantity)) : "")}
+                      onChange={(e) => setWeight(l, e.target.value)} />
+                    <span className="text-muted-foreground min-w-0 flex-1 text-right text-xs tabular-nums">
+                      {l.unit === "kg" && l.unit_price != null
+                        // typed in grams ("385g"): show what it was read as
+                        ? `${/[a-z]/i.test(weightText[l.id] ?? "") ? `${formatWeight(l.quantity)} · ` : ""}${money(l.unit_price)}/kg`
+                        : "From the price sticker"}
+                    </span>
+                  </div>
+                )}
+                {Number(l.quantity) !== 1 && l.unit !== "kg" && (
+                  <p className="text-muted-foreground col-span-3 text-xs">
                     {fmtQty(l.quantity)} × {money(l.unit_price)}
                   </p>
                 )}
               </div>
             ) : (
               <div className="flex items-center justify-between text-sm">
-                <span>{l.item_name}{Number(l.quantity) !== 1 && <span className="text-muted-foreground"> ×{fmtQty(l.quantity)}</span>}</span>
+                <span>
+                  {l.item_name}
+                  {l.unit === "kg"
+                    ? <span className="text-muted-foreground"> · {formatWeight(l.quantity)} at {money(l.unit_price)}/kg</span>
+                    : Number(l.quantity) !== 1 && <span className="text-muted-foreground"> ×{fmtQty(l.quantity)}</span>}
+                </span>
                 <span className="tabular-nums">{money(l.line_total)}</span>
               </div>
             )}
@@ -477,7 +543,7 @@ function ReviewEditor({ receipt, initialLines, items, imageUrl, keepImages, onRe
 
       {err && <p className="text-destructive text-sm">{err}</p>}
 
-      <div className="sticky bottom-[calc(4.5rem+env(safe-area-inset-bottom))] space-y-2 pb-2">
+      <div className="sticky bottom-[calc(var(--nav-total)+0.5rem)] space-y-2 pb-2">
         {editing ? (
           <>
             <Button size="lg" className="w-full shadow-lg" disabled={saving} onClick={confirmReceipt}>
@@ -494,8 +560,12 @@ function ReviewEditor({ receipt, initialLines, items, imageUrl, keepImages, onRe
             )}
           </>
         ) : (
-          <div className="flex items-center justify-between gap-2">
-            <p className="text-muted-foreground text-sm">Saved {shortDate(receipt.confirmed_at)}</p>
+          // frosted bar: stays readable while the receipt lines scroll underneath it
+          <div className="flex items-center justify-between gap-2 rounded-xl border bg-background/80 py-2 pr-2 pl-4 shadow-lg backdrop-blur-md supports-[backdrop-filter]:bg-background/70">
+            <p className="text-sm">
+              <span className="text-muted-foreground">Saved </span>
+              <span className="font-medium">{shortDate(receipt.confirmed_at)}</span>
+            </p>
             <Button variant="outline" onClick={() => setEditing(true)}>Edit</Button>
           </div>
         )}

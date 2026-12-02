@@ -139,6 +139,44 @@ export async function createList(form: FormData) {
   redirect(`/lists/${data.id}`);
 }
 
+/**
+ * Start a new plan from a past trip: what was bought (same amounts, notes and categories),
+ * unticked and in planning mode. A trip with nothing ticked copies every item instead.
+ */
+export async function duplicateList(listId: string): Promise<{ id: string } | { error: string }> {
+  const { supabase, household } = await requireHousehold();
+  const [{ data: list }, { data: items }] = await Promise.all([
+    supabase.from("lists").select("title").eq("id", listId).eq("household_id", household.id).maybeSingle(),
+    supabase.from("list_items").select("name, quantity, unit, note, category_id, checked")
+      .eq("list_id", listId).order("position"),
+  ]);
+  if (!list) return { error: "List not found" };
+  const bought = (items ?? []).filter((i) => i.checked);
+  const copy = bought.length ? bought : (items ?? []);
+
+  const { data, error } = await supabase
+    .from("lists")
+    .insert({ household_id: household.id, title: `${list.title} (copy)`.slice(0, 120) })
+    .select("id")
+    .single();
+  if (error) return { error: error.message };
+  if (copy.length) {
+    const { error: e2 } = await supabase.from("list_items").insert(
+      copy.map((i, position) => ({
+        list_id: data.id, name: i.name, quantity: i.quantity, unit: i.unit, note: i.note,
+        category_id: i.category_id, position,
+      })),
+    );
+    if (e2) {
+      await supabase.from("lists").delete().eq("id", data.id);
+      return { error: e2.message };
+    }
+  }
+  revalidatePath("/");
+  // no redirect() here: it's delivered as a thrown error, which the caller would take for a failure
+  return { id: data.id };
+}
+
 export async function deleteList(listId: string) {
   const { supabase } = await requireHousehold();
   const { error } = await supabase.from("lists").delete().eq("id", listId);
