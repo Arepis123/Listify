@@ -111,7 +111,7 @@ export default async function SpendingPage(props: PageProps<"/spending">) {
                 return (
                   <li key={r.id}>
                     {r.list_id ? (
-                      <Link href={`/lists/${r.list_id}/receipt`} className="active:bg-muted flex items-center gap-3 px-4 py-3">
+                      <Link href={`/lists/${r.list_id}/receipt`} prefetch={false} className="active:bg-muted flex items-center gap-3 px-4 py-3">
                         {body}
                         <ChevronRight className="text-muted-foreground -mr-1 size-4 shrink-0" />
                       </Link>
@@ -144,7 +144,8 @@ function TrendChart({ trend, selected, average }: {
             const label = `${monthLabel(t.month)}: ${money(t.total)}`;
             return (
               // the whole column is the tap target, not just the bar
-              <Link key={t.month} href={`/spending?m=${t.month}`} aria-label={label} aria-current={on ? "date" : undefined}
+              // prefetch off: six months of links would each cost a server call in the background
+              <Link key={t.month} href={`/spending?m=${t.month}`} prefetch={false} aria-label={label} aria-current={on ? "date" : undefined}
                 className="group relative flex h-full flex-1 items-end justify-center">
                 <span
                   className={cn("relative w-full max-w-9 rounded-t-[4px] transition-colors",
