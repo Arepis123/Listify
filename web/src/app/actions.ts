@@ -4,6 +4,8 @@ import { redirect } from "next/navigation";
 import { revalidatePath } from "next/cache";
 import { createClient } from "@/lib/supabase/server";
 import { requireHousehold, setActiveHousehold } from "@/lib/household";
+import { defaultListBase, uniqueListName } from "@/lib/list-name";
+import { pastTrips } from "@/lib/lists";
 
 export type FormState = { error?: string; ok?: string } | undefined;
 
@@ -55,6 +57,16 @@ export async function switchHousehold(householdId: string) {
   const { households } = await requireHousehold();
   if (!households.some((h) => h.id === householdId)) throw new Error("Not a member of that household");
   await setActiveHousehold(householdId);
+  revalidatePath("/", "layout");
+  redirect("/");
+}
+
+/** Open (creating the first time) this person's private space and show it on this device. */
+export async function openPersonalSpace() {
+  const { supabase, displayName } = await requireHousehold();
+  const { data: hid, error } = await supabase.rpc("open_personal_household", { p_display_name: displayName });
+  if (error) throw new Error(error.message);
+  await setActiveHousehold(hid as string);
   revalidatePath("/", "layout");
   redirect("/");
 }
@@ -114,9 +126,14 @@ export async function signOut() {
 
 export async function createList(form: FormData) {
   const { supabase, household } = await requireHousehold();
-  const title =
-    String(form.get("title") ?? "").trim() ||
-    `Groceries ${new Date().toLocaleDateString("en-MY", { day: "numeric", month: "short" })}`;
+  let title = String(form.get("title") ?? "").trim();
+  if (!title) {
+    // "Groceries 3 Dec 26", or "… - 2" if this household already has a list by that name
+    const base = defaultListBase();
+    const { data: same } = await supabase.from("lists").select("title")
+      .eq("household_id", household.id).ilike("title", `${base}%`);
+    title = uniqueListName(base, (same ?? []).map((l) => l.title as string));
+  }
   const { data, error } = await supabase
     .from("lists")
     .insert({ household_id: household.id, title })
@@ -175,6 +192,12 @@ export async function duplicateList(listId: string): Promise<{ id: string } | { 
   revalidatePath("/");
   // no redirect() here: it's delivered as a thrown error, which the caller would take for a failure
   return { id: data.id };
+}
+
+/** Lists page: the next batch of past trips while scrolling (see lib/lists.ts). */
+export async function loadPastTrips(after: string) {
+  const { supabase, household } = await requireHousehold();
+  return pastTrips(supabase, household.id, after);
 }
 
 export async function deleteList(listId: string) {

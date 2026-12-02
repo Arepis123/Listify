@@ -28,7 +28,7 @@ export const requireHousehold = cache(async () => {
 
   const { data: rows } = await supabase
     .from("household_members")
-    .select("display_name, role, households(id, name, invite_code, keep_receipt_images)")
+    .select("display_name, role, households(id, name, invite_code, keep_receipt_images, personal_of)")
     .eq("user_id", userId)
     .order("joined_at", { ascending: true });
 
@@ -51,7 +51,11 @@ export const requireHousehold = cache(async () => {
     displayName: active.displayName,
     role: active.role,
     household: active.household,
-    /** every household this user belongs to, oldest first */
-    households: memberships.map((m) => ({ id: m.household.id, name: m.household.name })),
+    /** true in the user's own private space (only they can see it) */
+    personal: active.household.personal_of != null,
+    /** every household this user belongs to, oldest first; their personal space last */
+    households: memberships
+      .map((m) => ({ id: m.household.id, name: m.household.name, personal: m.household.personal_of != null }))
+      .sort((a, b) => Number(a.personal) - Number(b.personal)),
   };
 });

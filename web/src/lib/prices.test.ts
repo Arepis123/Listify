@@ -55,4 +55,10 @@ assert.equal(formatWeight("1.200"), "1.2 kg");
   assert.deepEqual(s.map((x) => [x.name, x.count]), [["Telur", 2], ["Roti", 1]]);
 }
 
+// "Apple" and "Apples" are one item: one entry, named as last bought
+{
+  const s = summarisePrices([row("Apple", 9.2), row("Apples", 8.5), row("apples", 8.9), row("Kimball Tomato Sauce", 4.29), row("Life Tomato Sauce", 3.89)]);
+  assert.deepEqual(s.map((x) => [x.name, x.count]), [["Apple", 3], ["Kimball Tomato Sauce", 1], ["Life Tomato Sauce", 1]]);
+}
+
 console.log("prices: all tests passed");

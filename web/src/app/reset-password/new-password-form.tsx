@@ -9,7 +9,7 @@ import { createClient } from "@/lib/supabase/client";
 import { Alert, AlertDescription } from "@/components/ui/alert";
 import { Button, buttonVariants } from "@/components/ui/button";
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card";
-import { Input } from "@/components/ui/input";
+import { PasswordInput } from "@/components/password-input";
 import { Label } from "@/components/ui/label";
 import { cn } from "@/lib/utils";
 
@@ -56,12 +56,12 @@ export function NewPasswordForm({ email }: { email: string }) {
             <input type="email" autoComplete="username" value={email} readOnly hidden />
             <div className="space-y-2">
               <Label htmlFor="new-password">New password</Label>
-              <Input id="new-password" type="password" required minLength={MIN_LENGTH} autoComplete="new-password"
+              <PasswordInput id="new-password" required minLength={MIN_LENGTH} autoComplete="new-password"
                 value={password} onChange={(e) => setPassword(e.target.value)} autoFocus />
             </div>
             <div className="space-y-2">
               <Label htmlFor="new-password-again">Type it again</Label>
-              <Input id="new-password-again" type="password" required minLength={MIN_LENGTH} autoComplete="new-password"
+              <PasswordInput id="new-password-again" required minLength={MIN_LENGTH} autoComplete="new-password"
                 value={again} onChange={(e) => setAgain(e.target.value)} />
             </div>
             {error && (

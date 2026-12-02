@@ -20,7 +20,7 @@ import { cookies } from "next/headers";
 import { parseTheme, THEME_COOKIE } from "@/lib/theme";
 
 export default async function SettingsPage() {
-  const { supabase, household, households, displayName, userId } = await requireHousehold();
+  const { supabase, household, households, displayName, userId, personal } = await requireHousehold();
   const [{ data: members }, { data: usage }, { data: categories }] = await Promise.all([
     supabase.from("household_members").select("user_id, display_name, role, joined_at").eq("household_id", household.id),
     supabase.from("receipts").select("id", { count: "exact" }).eq("household_id", household.id).not("storage_path", "is", null),
@@ -63,32 +63,38 @@ export default async function SettingsPage() {
         displayName={displayName}
         keepImages={household.keep_receipt_images}
         storedImages={usage?.length ?? 0}
+        personal={personal}
       />
 
-      <Card>
-        <CardHeader>
-          <CardTitle>Invite family</CardTitle>
-          <CardDescription>Share this code. New to Listify: sign up and choose “Join with code”. Already using it: Settings → Join another household.</CardDescription>
-        </CardHeader>
-        <CardContent>
-          <div className="flex items-center gap-2">
-            <code className="flex h-11 flex-1 items-center justify-center rounded-lg bg-muted font-mono text-lg font-semibold tracking-[0.3em]">
-              {household.invite_code}
-            </code>
-            <CopyButton text={household.invite_code} />
-          </div>
-          <form action={regenerateInvite} className="mt-1">
-            <Button variant="link" size="sm" className="text-muted-foreground px-0 font-normal">
-              Generate a new code (old one stops working)
-            </Button>
-          </form>
-        </CardContent>
-      </Card>
+      {/* nobody can join a personal space, so no invite code or members there */}
+      {!personal && (
+        <Card>
+          <CardHeader>
+            <CardTitle>Invite family</CardTitle>
+            <CardDescription>Share this code. New to Listify: sign up and choose “Join with code”. Already using it: Settings → Join another household.</CardDescription>
+          </CardHeader>
+          <CardContent>
+            <div className="flex items-center gap-2">
+              <code className="flex h-11 flex-1 items-center justify-center rounded-lg bg-muted font-mono text-lg font-semibold tracking-[0.3em]">
+                {household.invite_code}
+              </code>
+              <CopyButton text={household.invite_code} />
+            </div>
+            <form action={regenerateInvite} className="mt-1">
+              <Button variant="link" size="sm" className="text-muted-foreground px-0 font-normal">
+                Generate a new code (old one stops working)
+              </Button>
+            </form>
+          </CardContent>
+        </Card>
+      )}
 
       <HouseholdsCard households={households} activeId={household.id} />
 
-      <MembersCard householdId={household.id} householdName={household.name} userId={userId}
-        members={(members ?? []) as { user_id: string; display_name: string; role: "owner" | "member"; joined_at: string }[]} />
+      {!personal && (
+        <MembersCard householdId={household.id} householdName={household.name} userId={userId}
+          members={(members ?? []) as { user_id: string; display_name: string; role: "owner" | "member"; joined_at: string }[]} />
+      )}
 
       <Link href="/reset-password" className={cn(buttonVariants({ variant: "outline" }), "w-full")}>
         <KeyRound /> Change password

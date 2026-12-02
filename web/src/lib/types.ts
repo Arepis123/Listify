@@ -6,6 +6,8 @@ export interface Household {
   name: string;
   invite_code: string;
   keep_receipt_images: boolean;
+  /** set on someone's private space (whose it is); null for shared households */
+  personal_of: string | null;
 }
 
 export interface Member {

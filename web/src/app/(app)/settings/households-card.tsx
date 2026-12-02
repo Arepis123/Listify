@@ -1,19 +1,20 @@
 "use client";
 
 import { useActionState, useTransition } from "react";
-import { Check, ChevronRight, Home, Loader2 } from "lucide-react";
+import { Check, ChevronRight, Home, Loader2, Lock, Plus } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
-import { joinAnotherHousehold, switchHousehold } from "../../actions";
+import { joinAnotherHousehold, openPersonalSpace, switchHousehold } from "../../actions";
 
 export function HouseholdsCard({ households, activeId }: {
-  households: { id: string; name: string }[];
+  households: { id: string; name: string; personal: boolean }[];
   activeId: string;
 }) {
   const [state, joinAction, joining] = useActionState(joinAnotherHousehold, undefined);
   const [switching, startSwitch] = useTransition();
+  const hasPersonal = households.some((h) => h.personal);
 
   return (
     <Card>
@@ -21,13 +22,12 @@ export function HouseholdsCard({ households, activeId }: {
         <CardTitle>Households</CardTitle>
         <CardDescription>
           {households.length > 1
-            ? "Tap a household to show its lists on this device."
-            : "Shopping for another home too? Join it with its invite code."}
+            ? "Tap one to show its lists on this device. Your personal space is only visible to you."
+            : "Shopping for another home too? Join it with its invite code. Or keep your own lists in a personal space."}
         </CardDescription>
       </CardHeader>
       <CardContent className="space-y-4">
-        {households.length > 1 && (
-          <ul className="divide-y overflow-hidden rounded-lg border">
+        <ul className="divide-y overflow-hidden rounded-lg border">
             {households.map((h) => {
               const active = h.id === activeId;
               return (
@@ -36,8 +36,12 @@ export function HouseholdsCard({ households, activeId }: {
                     onClick={() => startSwitch(() => switchHousehold(h.id))}
                     aria-current={active ? "true" : undefined}
                     className="flex w-full items-center gap-3 px-3 py-3 text-left text-sm transition-colors active:bg-muted disabled:cursor-default">
-                    <Home className="text-muted-foreground size-4 shrink-0" />
-                    <span className="min-w-0 flex-1 truncate font-medium">{h.name}</span>
+                    {h.personal
+                      ? <Lock className="text-muted-foreground size-4 shrink-0" />
+                      : <Home className="text-muted-foreground size-4 shrink-0" />}
+                    <span className="min-w-0 flex-1 truncate font-medium">
+                      {h.personal ? <>Personal <span className="text-muted-foreground font-normal">· only you</span></> : h.name}
+                    </span>
                     {active
                       ? <span className="text-muted-foreground flex items-center gap-1 text-xs"><Check className="size-4" /> Active</span>
                       : <ChevronRight className="text-muted-foreground size-4" />}
@@ -45,8 +49,20 @@ export function HouseholdsCard({ households, activeId }: {
                 </li>
               );
             })}
+            {!hasPersonal && (
+              <li>
+                <button type="button" disabled={switching} onClick={() => startSwitch(() => openPersonalSpace())}
+                  className="flex w-full items-center gap-3 px-3 py-3 text-left text-sm transition-colors active:bg-muted">
+                  <Plus className="text-muted-foreground size-4 shrink-0" />
+                  <span className="min-w-0 flex-1">
+                    <span className="block font-medium">Personal space</span>
+                    <span className="text-muted-foreground block text-xs">Your own lists and spending, only you can see them</span>
+                  </span>
+                  {switching ? <Loader2 className="text-muted-foreground size-4 animate-spin" /> : <ChevronRight className="text-muted-foreground size-4" />}
+                </button>
+              </li>
+            )}
           </ul>
-        )}
 
         <form action={joinAction} className="space-y-2">
           <Label htmlFor="join_code">Join another household</Label>

@@ -9,6 +9,7 @@ import { compressReceipt } from "@/lib/image";
 import { money, qty as fmtQty, shortDate } from "@/lib/format";
 import type { List, ListItem, Receipt, ReceiptLine } from "@/lib/types";
 import { formatWeight, parseWeight, perKg } from "@/lib/weight";
+import { itemKey } from "@/lib/item-names";
 import { type PushState, enablePush, pushState } from "@/lib/push-client";
 import { AlertTriangle, Bell, BellRing, Camera, CheckCircle2, ChevronLeft, Hourglass, ImageIcon, Loader2, RefreshCw, Weight } from "lucide-react";
 import { toast } from "sonner";
@@ -30,7 +31,7 @@ interface Props {
   initialLines: ReceiptLine[];
   imageUrl: string | null;
   keepImages: boolean;
-  /** lower-case names of items this household has bought by weight before */
+  /** itemKey()s of items this household has bought by weight before */
   weighedNames: string[];
 }
 
@@ -393,7 +394,7 @@ function ReviewEditor({ receipt, initialLines, items, imageUrl, keepImages, weig
   const [weightOpen, setWeightOpen] = useState<Record<string, boolean>>({});
   const [weightText, setWeightText] = useState<Record<string, string>>({});
   const nameOf = (l: ReceiptLine) =>
-    (l.item_name || items.find((i) => i.id === l.matched_item_id)?.name || l.raw_name).trim().toLowerCase();
+    itemKey(l.item_name || items.find((i) => i.id === l.matched_item_id)?.name || l.raw_name);
   const showWeight = (l: ReceiptLine) =>
     !l.is_discount && (weightOpen[l.id] ?? (l.unit === "kg" || weighed.has(nameOf(l))));
 

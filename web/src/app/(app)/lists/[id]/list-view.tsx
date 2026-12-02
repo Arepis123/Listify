@@ -26,6 +26,8 @@ import { ConfirmDialog } from "@/components/confirm-dialog";
 import { cn } from "@/lib/utils";
 import { LIST_SIZE_STYLES, type ListSize } from "@/lib/list-size";
 import { keepOcrAwake, pingOcr } from "@/lib/ocr-wake";
+import { type Known, itemKey } from "@/lib/item-names";
+import { AddItemField } from "./add-item-field";
 import {
   type PendingTicks, type Tick, isNetworkFailure, loadPending, sameTick, savePending, withPending,
 } from "@/lib/offline-ticks";
@@ -44,7 +46,8 @@ interface Props {
   initialItems: ListItem[];
   receipt: Receipt | null;
   /** frequently bought names (quick-add chips are switched off for now) */
-  suggestions: string[];
+  /** names the household already uses, most used first (suggested while typing) */
+  known: Known[];
   /** shopping row size, from Settings (per device) */
   listSize: ListSize;
   /** lower-cased item name -> category id this household used last time */
@@ -82,9 +85,14 @@ function parseEntry(raw: string): { name: string; quantity: number; unit: string
   return { name: s.charAt(0).toUpperCase() + s.slice(1), quantity: quantity > 0 ? quantity : 1, unit };
 }
 
+/** "2 tomatoes", "1.5 kg ayam", "eggs x2": an amount was typed (not just the name) */
+function hasAmount(raw: string): boolean {
+  return /^\s*\d/.test(raw) || /[x×]\s*\d+(?:[.,]\d+)?\s*$/i.test(raw);
+}
+
 interface Section { key: string; title: string; items: ListItem[] }
 
-export function ListView({ initialList, initialItems, receipt, knownCategories, categories, userId, memberNames, listSize }: Props) {
+export function ListView({ initialList, initialItems, receipt, known, knownCategories, categories, userId, memberNames, listSize }: Props) {
   const supabase = createClient();
   const router = useRouter();
   const [list, setList] = useState(initialList);
@@ -240,6 +248,7 @@ export function ListView({ initialList, initialItems, receipt, knownCategories, 
     return out;
   }, [items, mode, categories, catById]);
 
+  const onListKeys = useMemo(() => new Set(items.map((i) => itemKey(i.name))), [items]);
   const checkedCount = items.filter((i) => i.checked).length;
   const spent = items.reduce((s, i) => s + Number(i.line_total ?? 0), 0);
 
@@ -251,7 +260,10 @@ export function ListView({ initialList, initialItems, receipt, knownCategories, 
   async function addItem(raw: string) {
     if (!raw.trim()) return;
     const parsed = parseEntry(raw);
-    const key = parsed.name.toLowerCase();
+    // already on the list ("Tomato" vs "Tomatoes" count as the same): never a second row
+    const existing = items.find((i) => itemKey(i.name) === itemKey(parsed.name));
+    if (existing) return addToExisting(existing, parsed, hasAmount(raw));
+    const key = itemKey(parsed.name); // "Apple" gets the category "Apples" had
     const category_id = key in learned.current ? learned.current[key]
       : knownCategories[key] && catById.has(knownCategories[key]) ? knownCategories[key]
       : guessCategoryFor(parsed.name, categories)?.id ?? null;
@@ -270,6 +282,29 @@ export function ListView({ initialList, initialItems, receipt, knownCategories, 
     if (error) fail(`Couldn't add "${name}"`, () => setItems((cur) => cur.filter((i) => i.id !== temp.id)));
   }
 
+  /**
+   * The item typed is already on the list. With an amount ("2 tomatoes") it's added to what's
+   * there; without one it was most likely forgotten, so nothing changes unless "Add 1 more".
+   */
+  function addToExisting(existing: ListItem, parsed: ReturnType<typeof parseEntry>, amountTyped: boolean) {
+    setEntry("");
+    inputRef.current?.focus();
+    const unit = existing.unit ?? null;
+    const label = (q: number) => `${fmtQty(q)}${unit ? ` ${unit}` : ""}`;
+    const bump = (by: number) => {
+      const quantity = Math.round((Number(existing.quantity) + by) * 1000) / 1000;
+      patchItem(existing, { quantity });
+      toast.success(`${existing.name} is now ×${label(quantity)}`, { id: "dup-done" });
+      toast.dismiss("dup");
+    };
+    if (amountTyped && (parsed.unit ?? null) === unit) return bump(parsed.quantity);
+    toast(`${existing.name} is already on the list (×${label(Number(existing.quantity))})`, {
+      id: "dup",
+      description: amountTyped ? "In different units, so change its amount on the list." : undefined,
+      action: amountTyped || unit ? undefined : { label: "Add 1 more", onClick: () => bump(1) },
+    });
+  }
+
   async function patchItem(item: ListItem, patch: Partial<ListItem>) {
     setItems((cur) => cur.map((i) => (i.id === item.id ? { ...i, ...patch } : i)));
     const { error } = await supabase.from("list_items").update(patch).eq("id", item.id);
@@ -280,11 +315,16 @@ export function ListView({ initialList, initialItems, receipt, knownCategories, 
   function renameItem(item: ListItem, raw: string) {
     const name = raw.trim().slice(0, 120);
     if (!name || name === item.name) return;
+    const other = items.find((i) => i.id !== item.id && itemKey(i.name) === itemKey(name));
+    if (other) {
+      toast(`${other.name} is already on the list`, { id: "dup", description: "Change its amount instead of adding it twice." });
+      return;
+    }
     patchItem(item, { name });
   }
 
   function setCategory(item: ListItem, category_id: string | null) {
-    learned.current[item.name.toLowerCase()] = category_id;
+    learned.current[itemKey(item.name)] = category_id;
     patchItem(item, { category_id });
   }
 
@@ -334,7 +374,7 @@ export function ListView({ initialList, initialItems, receipt, knownCategories, 
     const target = sectionOf.get(String(over.id));
     const moved = planningOrder[from];
     const category_id = target === "none" ? null : (target ?? moved.category_id);
-    if (category_id !== moved.category_id) learned.current[moved.name.toLowerCase()] = category_id;
+    if (category_id !== moved.category_id) learned.current[itemKey(moved.name)] = category_id;
 
     const next = arrayMove(planningOrder, from, to).map((i, n) => ({
       ...i, position: n + 1, ...(i.id === moved.id ? { category_id } : {}),
@@ -484,14 +524,9 @@ export function ListView({ initialList, initialItems, receipt, knownCategories, 
       )}
 
       {mode !== "done" && (
-        <form onSubmit={(e) => { e.preventDefault(); addItem(entry); }} className="mb-4">
-          <div className="flex gap-2">
-            <Input ref={inputRef} value={entry} onChange={(e) => setEntry(e.target.value)}
-              placeholder={mode === "shopping" ? "Forgot something?" : "Add item, e.g. 2 milk"}
-              enterKeyHint="done" autoComplete="off" />
-            <Button className="shrink-0" disabled={!entry.trim()}><Plus /> Add</Button>
-          </div>
-        </form>
+        <AddItemField value={entry} onChange={setEntry} onAdd={addItem} inputRef={inputRef}
+          placeholder={mode === "shopping" ? "Forgot something?" : "Add item, e.g. 2 milk"}
+          known={known} onListKeys={onListKeys} />
       )}
 
       {items.length === 0 ? (

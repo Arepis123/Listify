@@ -86,6 +86,17 @@ for (const [k, vs] of Object.entries(SYNONYMS)) {
   }
 }
 
+/** Other words for the same thing: Malay <-> English ("epal" -> apple, apples) and brands. */
+export function translations(word: string): string[] {
+  return SYNONYMS[word.toLowerCase()] ?? [];
+}
+
+/** Dictionary words starting with `prefix` (to translate a word that's still being typed). */
+export function dictionaryWords(prefix: string): string[] {
+  const p = prefix.toLowerCase();
+  return Object.keys(SYNONYMS).filter((w) => w.startsWith(p));
+}
+
 const SIZE_TOKEN = /^\d+(?:[.,]\d+)?(?:g|gm|kg|ml|l|ltr|s|pcs|pc|x)?$/;
 const STOP = new Set(["the", "a", "of", "and", "dan", "with", "fresh", "pack", "pkt", "btl", "ea"]);
 

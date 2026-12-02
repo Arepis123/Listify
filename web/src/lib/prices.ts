@@ -3,6 +3,8 @@
 // a purchase but is left out of the per-kg price range, since per-item and per-kg prices can't be
 // compared.
 
+import { itemKey } from "./item-names";
+
 export interface PriceRow {
   id: string;
   item_name: string;
@@ -40,7 +42,7 @@ export function rowPrice(r: PriceRow): number {
 export function summarisePrices(rows: PriceRow[]): PriceSummary[] {
   const groups = new Map<string, PriceRow[]>();
   for (const r of rows) {
-    const key = r.item_name.trim().toLowerCase();
+    const key = itemKey(r.item_name) || r.item_name.trim().toLowerCase(); // "Apple" and "Apples" together
     groups.set(key, [...(groups.get(key) ?? []), r]);
   }
   const out: PriceSummary[] = [];
@@ -50,7 +52,7 @@ export function summarisePrices(rows: PriceRow[]): PriceSummary[] {
     const comparable = weighed ? kg : all;
     const prices = comparable.map(rowPrice);
     out.push({
-      name: all[0].item_name,
+      name: all[0].item_name, // as last bought
       weighed,
       last: comparable[0],
       lastPrice: prices[0],

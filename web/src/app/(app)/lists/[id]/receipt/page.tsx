@@ -2,6 +2,7 @@ import { notFound } from "next/navigation";
 import { requireHousehold } from "@/lib/household";
 import type { List, ListItem, Receipt, ReceiptLine } from "@/lib/types";
 import { ReceiptFlow } from "./receipt-flow";
+import { itemKey } from "@/lib/item-names";
 
 export default async function ReceiptPage(props: PageProps<"/lists/[id]/receipt">) {
   const { id } = await props.params;
@@ -36,7 +37,7 @@ export default async function ReceiptPage(props: PageProps<"/lists/[id]/receipt"
       initialLines={lines}
       imageUrl={imageUrl}
       keepImages={household.keep_receipt_images}
-      weighedNames={[...new Set((weighed ?? []).map((w) => (w.item_name as string).trim().toLowerCase()))]}
+      weighedNames={[...new Set((weighed ?? []).map((w) => itemKey(w.item_name as string)))]}
     />
   );
 }

@@ -3,6 +3,7 @@ import { requireHousehold } from "@/lib/household";
 import { money, shortDate } from "@/lib/format";
 import { type PriceRow, type PriceSummary, rowPrice, summarisePrices } from "@/lib/prices";
 import { formatWeight } from "@/lib/weight";
+import { itemKey } from "@/lib/item-names";
 import { Input } from "@/components/ui/input";
 import { Collapsible, CollapsibleContent, CollapsibleTrigger } from "@/components/ui/collapsible";
 import { Empty, EmptyDescription, EmptyHeader, EmptyMedia, EmptyTitle } from "@/components/ui/empty";
@@ -19,7 +20,10 @@ export default async function PricesPage(props: PageProps<"/prices">) {
     .order("purchased_at", { ascending: false })
     .limit(500);
   if (query) {
-    const like = `%${query.replace(/[%_,()]/g, " ")}%`;
+    // singular words, so "apples" also finds "Apple" (and the other way round)
+    // ("berry"/"berries": the y is left off so both match)
+    const stem = (itemKey(query) || query).split(" ").map((w) => (w.length > 4 ? w.replace(/y$/, "") : w)).join(" ");
+    const like = `%${stem.replace(/[%_,()]/g, " ").trim().replace(/ +/g, "%")}%`;
     req = req.or(`item_name.ilike.${like},raw_name.ilike.${like}`);
   }
   const { data } = await req;
@@ -81,28 +85,29 @@ export default async function PricesPage(props: PageProps<"/prices">) {
   );
 }
 
-/** One purchase. For items sold by weight: what was paid for how much, and the price per kg. */
+/**
+ * One purchase. Shows what the receipt said when it's not just the item's name (which brand /
+ * size this price was for), and for items sold by weight: how much, and the price per kg.
+ */
 function HistoryRow({ row, weighed }: { row: PriceRow; weighed: PriceSummary["weighed"] }) {
   const where = `${shortDate(row.purchased_at)}${row.store_name ? ` · ${row.store_name}` : ""}`;
-  if (!weighed) {
-    return (
-      <li className="flex justify-between gap-3 py-1.5">
-        <span className="text-muted-foreground truncate">{where}</span>
-        <span className="tabular-nums">{money(rowPrice(row))}</span>
-      </li>
-    );
-  }
-  const kg = row.unit === "kg";
+  const plain = (t: string) => t.toLowerCase().replace(/[^a-z0-9]/g, "");
+  const receiptText = row.raw_name && plain(row.raw_name) !== plain(row.item_name) ? row.raw_name : null;
+  const kg = weighed && row.unit === "kg";
   return (
     <li className="flex justify-between gap-3 py-1.5">
       <span className="min-w-0">
         <span className="text-muted-foreground block truncate">{where}</span>
-        <span className="text-muted-foreground/80 block text-xs tabular-nums">
-          {kg ? `${formatWeight(row.quantity)} for ${money(row.line_total)}` : "Weight not recorded"}
-        </span>
+        {receiptText && <span className="text-muted-foreground/80 block truncate font-mono text-[11px]">{receiptText}</span>}
+        {weighed && (
+          <span className="text-muted-foreground/80 block text-xs tabular-nums">
+            {kg ? `${formatWeight(row.quantity)} for ${money(row.line_total)}` : "Weight not recorded"}
+          </span>
+        )}
       </span>
       <span className="shrink-0 tabular-nums">
-        {kg ? <>{money(rowPrice(row))}<span className="text-muted-foreground text-xs">/kg</span></> : money(row.line_total)}
+        {kg ? <>{money(rowPrice(row))}<span className="text-muted-foreground text-xs">/kg</span></>
+          : money(weighed ? row.line_total : rowPrice(row))}
       </span>
     </li>
   );

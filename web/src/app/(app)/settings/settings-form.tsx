@@ -8,8 +8,10 @@ import { Label } from "@/components/ui/label";
 import { Switch } from "@/components/ui/switch";
 import { updateSettings } from "../../actions";
 
-export function SettingsForm({ householdName, displayName, keepImages, storedImages }: {
+export function SettingsForm({ householdName, displayName, keepImages, storedImages, personal }: {
   householdName: string; displayName: string; keepImages: boolean; storedImages: number;
+  /** your private space: it has no shared name to edit */
+  personal?: boolean;
 }) {
   const [state, action, pending] = useActionState(updateSettings, undefined);
   // ~250 KB per compressed receipt against Supabase's 1 GB free storage
@@ -18,7 +20,7 @@ export function SettingsForm({ householdName, displayName, keepImages, storedIma
   return (
     <Card>
       <CardHeader>
-        <CardTitle>Household</CardTitle>
+        <CardTitle>{personal ? "Personal space" : "Household"}</CardTitle>
       </CardHeader>
       <CardContent>
         <form action={action} className="space-y-4">
@@ -26,10 +28,12 @@ export function SettingsForm({ householdName, displayName, keepImages, storedIma
             <Label htmlFor="display_name">Your name</Label>
             <Input id="display_name" name="display_name" defaultValue={displayName} />
           </div>
-          <div className="space-y-2">
-            <Label htmlFor="household_name">Household name</Label>
-            <Input id="household_name" name="household_name" defaultValue={householdName} />
-          </div>
+          {!personal && (
+            <div className="space-y-2">
+              <Label htmlFor="household_name">Household name</Label>
+              <Input id="household_name" name="household_name" defaultValue={householdName} />
+            </div>
+          )}
           <div className="flex items-start justify-between gap-4">
             <Label htmlFor="keep_receipt_images" className="block font-normal">
               <span className="block font-medium">Keep receipt photos</span>

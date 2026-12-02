@@ -7,6 +7,7 @@ import { createClient } from "@/lib/supabase/client";
 import { Button } from "@/components/ui/button";
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card";
 import { Input } from "@/components/ui/input";
+import { PasswordInput } from "@/components/password-input";
 import { Label } from "@/components/ui/label";
 import { Alert, AlertDescription } from "@/components/ui/alert";
 import { TopographyBackground } from "@/components/backgrounds/topography";
@@ -103,7 +104,7 @@ export function LoginForm({ theme, notice }: { theme: ThemePref; notice?: LoginN
                     </button>
                   )}
                 </div>
-                <Input id="password" type="password" required minLength={6}
+                <PasswordInput id="password" required minLength={6}
                   autoComplete={mode === "signin" ? "current-password" : "new-password"}
                   value={password} onChange={(e) => setPassword(e.target.value)} />
               </div>

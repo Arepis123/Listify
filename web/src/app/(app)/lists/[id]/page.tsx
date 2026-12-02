@@ -4,12 +4,13 @@ import { LIST_SIZE_COOKIE, parseListSize } from "@/lib/list-size";
 import { requireHousehold } from "@/lib/household";
 import type { Category, List, ListItem, Receipt } from "@/lib/types";
 import { ListView } from "./list-view";
+import { itemKey, knownNames } from "@/lib/item-names";
 
 export default async function ListPage(props: PageProps<"/lists/[id]">) {
   const { id } = await props.params;
   const { supabase, household, userId } = await requireHousehold();
 
-  const [{ data: list }, { data: items }, { data: receipts }, { data: history }, { data: members }, { data: categories }] =
+  const [{ data: list }, { data: items }, { data: receipts }, { data: history }, { data: members }, { data: categories }, { data: bought }] =
     await Promise.all([
       supabase.from("lists").select("*").eq("id", id).maybeSingle(),
       supabase.from("list_items").select("*").eq("list_id", id).order("position").order("created_at"),
@@ -23,28 +24,31 @@ export default async function ListPage(props: PageProps<"/lists/[id]">) {
         .limit(800),
       supabase.from("household_members").select("user_id, display_name").eq("household_id", household.id),
       supabase.from("categories").select("*").eq("household_id", household.id).order("position").order("created_at"),
+      // names from scanned receipts too ("Kimball Tomato Sauce 325g"), for suggestions
+      supabase.from("price_history").select("item_name").eq("household_id", household.id)
+        .order("purchased_at", { ascending: false }).limit(800),
     ]);
   if (!list) notFound();
 
-  // most frequently bought items, for one-tap adding, plus the category the
-  // household last used for each name (history is newest first)
-  const freq = new Map<string, { name: string; n: number }>();
+  // the category the household last used for each item (history is newest first); "Apple" and
+  // "Apples" count as the same item
   const knownCategories: Record<string, string> = {};
   for (const { name, category_id } of history ?? []) {
-    const k = name.trim().toLowerCase();
+    const k = itemKey(name);
     if (category_id && !knownCategories[k]) knownCategories[k] = category_id;
-    const cur = freq.get(k);
-    if (cur) cur.n++;
-    else freq.set(k, { name: name.trim(), n: 1 });
   }
-  const suggestions = [...freq.values()].sort((a, b) => b.n - a.n).slice(0, 30).map((f) => f.name);
+  // names the household already uses, most used first: suggested while typing in the Add field
+  const known = knownNames([
+    ...(history ?? []).map((h) => h.name as string),
+    ...(bought ?? []).map((b) => b.item_name as string),
+  ]).slice(0, 500);
 
   return (
     <ListView
       initialList={list as List}
       initialItems={(items ?? []) as ListItem[]}
       receipt={(receipts?.[0] ?? null) as Receipt | null}
-      suggestions={suggestions}
+      known={known}
       knownCategories={knownCategories}
       categories={(categories ?? []) as Category[]}
       userId={userId}

@@ -22,6 +22,10 @@ supabase/     Postgres schema, RLS, storage   → Supabase (free)
 6. You review, fix anything, and confirm. Prices land on the list, in Price history and in
    Spending (per month, by category and store).
 
+**Personal space.** Besides shared households, each person can open a private space (the
+switcher above "Shopping lists", or Settings → Households). It's a household only they are in and
+nobody can join, so its lists, receipts, spending and prices stay private.
+
 **Notifications.** Reading a receipt takes minutes on the free server, so each phone can turn on
 "Receipt ready" in Settings (or tap "Notify me" while a receipt is being read). Everyone in the
 household is notified when a receipt is ready to review or couldn't be read. Web Push: free, no
@@ -112,6 +116,8 @@ cd web && npx tsx src/lib/receipt-lines.test.ts # duplicate scans merged
 cd web && npx tsx src/lib/spending.test.ts   # monthly / category totals
 cd web && npx tsx src/lib/prices.test.ts     # per-kg prices, weights from stickers
 cd web && npx tsx src/lib/push-message.test.ts # notification text
+cd web && npx tsx src/lib/list-name.test.ts  # default list names
+cd web && npx tsx src/lib/item-names.test.ts # Apple = Apples, Add-field suggestions
 ```
 
 ## Free-tier notes

@@ -2,6 +2,8 @@
 // The printed receipt total is what was paid, so it's the source of truth; whatever the item
 // lines don't explain (discounts, rounding, lines left out at review) is shown as one row.
 
+import { itemKey } from "./item-names";
+
 export interface SpendLine {
   item_name: string | null;
   raw_name: string;
@@ -94,7 +96,7 @@ function addTo(groups: Map<string, Group>, key: string, name: string, amount: nu
   if (g.name === g.name.toLowerCase() && name !== name.toLowerCase()) g.name = name; // prefer "Lotus's" over "lotus's"
   g.amount += amount;
   if (item) {
-    const it = g.items.find((i) => i.name.toLowerCase() === item.toLowerCase());
+    const it = g.items.find((i) => itemKey(i.name) === itemKey(item));
     if (it) { it.amount += amount; it.count++; } else g.items.push({ name: item, amount, count: 1 });
   }
   groups.set(key, g);
