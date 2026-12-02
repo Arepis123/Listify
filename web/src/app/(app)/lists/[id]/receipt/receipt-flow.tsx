@@ -377,11 +377,12 @@ function ReviewEditor({ receipt, initialLines, items, imageUrl, keepImages, onRe
             <Label htmlFor="store">Store</Label>
             <Input id="store" value={store} disabled={!editing} onChange={(e) => setStore(e.target.value)} />
           </div>
-          <div className="space-y-2">
+          {/* min-w-0: grid columns may shrink (iOS gives date inputs a wide built-in minimum) */}
+          <div className="min-w-0 space-y-2">
             <Label htmlFor="date">Date</Label>
             <Input id="date" type="date" value={date} disabled={!editing} onChange={(e) => setDate(e.target.value)} />
           </div>
-          <div className="space-y-2">
+          <div className="min-w-0 space-y-2">
             <Label htmlFor="total">Total (RM)</Label>
             <Input id="total" inputMode="decimal" className="tabular-nums" value={total} disabled={!editing}
               onChange={(e) => setTotal(e.target.value)} />
