@@ -116,3 +116,45 @@ self.addEventListener("fetch", (event) => {
     else event.respondWith(fetch(request).catch(offlineResponse));
   }
 });
+
+// ---------------------------------------------------------------------------
+// Notifications: "Receipt ready to review" (sent by /api/ocr/result, see src/lib/push.ts)
+// ---------------------------------------------------------------------------
+self.addEventListener("push", (event) => {
+  let msg = {};
+  try {
+    msg = event.data ? event.data.json() : {};
+  } catch {
+    msg = { body: event.data?.text() };
+  }
+  const url = typeof msg.url === "string" && msg.url.startsWith("/") ? msg.url : "/";
+  event.waitUntil((async () => {
+    // every push must show a notification: Safari stops delivering to sites that skip it
+    await self.registration.showNotification(msg.title || "Listify", {
+      body: msg.body || "",
+      tag: msg.tag || undefined,
+      icon: "/icon-192.png",
+      badge: "/icon-192.png",
+      data: { url },
+    });
+    // ...but if this receipt is already on screen (it updates by itself), take it away again
+    const open = await self.clients.matchAll({ type: "window", includeUncontrolled: true });
+    if (open.some((c) => c.visibilityState === "visible" && new URL(c.url).pathname === url)) {
+      for (const n of await self.registration.getNotifications({ tag: msg.tag })) n.close();
+    }
+  })());
+});
+
+self.addEventListener("notificationclick", (event) => {
+  event.notification.close();
+  const url = event.notification.data?.url || "/";
+  event.waitUntil((async () => {
+    const open = await self.clients.matchAll({ type: "window", includeUncontrolled: true });
+    const app = open.find((c) => new URL(c.url).origin === self.location.origin);
+    if (app) {
+      await app.focus();
+      return app.navigate(url).catch(() => self.clients.openWindow(url));
+    }
+    return self.clients.openWindow(url);
+  })());
+});

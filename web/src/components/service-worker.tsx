@@ -2,6 +2,7 @@
 
 import { useEffect } from "react";
 import { usePathname } from "next/navigation";
+import { resyncPush } from "@/lib/push-client";
 
 const ENABLED = process.env.NODE_ENV === "production";
 
@@ -25,7 +26,9 @@ export function ServiceWorker() {
 
   useEffect(() => {
     if (!ENABLED || !("serviceWorker" in navigator)) return;
-    navigator.serviceWorker.register("/sw.js", { scope: "/", updateViaCache: "none" }).catch(() => {});
+    navigator.serviceWorker.register("/sw.js", { scope: "/", updateViaCache: "none" })
+      .then(() => { if (!window.location.pathname.startsWith("/login")) resyncPush(); })
+      .catch(() => {});
     // first visit: the worker takes over a moment after the page loaded, so save the page then
     const onTakeover = () => saveForOffline(window.location.pathname);
     navigator.serviceWorker.addEventListener("controllerchange", onTakeover);

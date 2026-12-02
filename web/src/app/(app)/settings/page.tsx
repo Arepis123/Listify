@@ -7,6 +7,7 @@ import { HouseholdsCard } from "./households-card";
 import { MembersCard } from "./members-card";
 import { ThemePicker } from "@/components/theme-picker";
 import { ListSizePicker } from "./list-size-picker";
+import { NotificationsCard } from "./notifications-card";
 import { LIST_SIZE_COOKIE, parseListSize } from "@/lib/list-size";
 import { Button, buttonVariants } from "@/components/ui/button";
 import Link from "next/link";
@@ -52,6 +53,8 @@ export default async function SettingsPage() {
           <ListSizePicker initial={listSize} />
         </CardContent>
       </Card>
+
+      <NotificationsCard />
 
       <CategoriesEditor householdId={household.id} initial={(categories ?? []) as Category[]} />
 

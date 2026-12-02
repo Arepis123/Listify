@@ -9,7 +9,8 @@ import { compressReceipt } from "@/lib/image";
 import { money, qty as fmtQty, shortDate } from "@/lib/format";
 import type { List, ListItem, Receipt, ReceiptLine } from "@/lib/types";
 import { formatWeight, parseWeight, perKg } from "@/lib/weight";
-import { AlertTriangle, Camera, CheckCircle2, ChevronLeft, Hourglass, ImageIcon, Loader2, RefreshCw, Weight } from "lucide-react";
+import { type PushState, enablePush, pushState } from "@/lib/push-client";
+import { AlertTriangle, Bell, BellRing, Camera, CheckCircle2, ChevronLeft, Hourglass, ImageIcon, Loader2, RefreshCw, Weight } from "lucide-react";
 import { toast } from "sonner";
 import type { RealtimePostgresChangesPayload } from "@supabase/supabase-js";
 import { Alert, AlertDescription } from "@/components/ui/alert";
@@ -241,6 +242,7 @@ export function ReceiptFlow({ list, items, initialReceipt, initialLines, imageUr
             {stuck && receipt && (
               <Button variant="outline" onClick={() => scan(receipt.id)}><RefreshCw /> Send again</Button>
             )}
+            {!stuck && <NotifyMe />}
           </CardContent>
         </Card>
       )}
@@ -277,6 +279,41 @@ export function ReceiptFlow({ list, items, initialReceipt, initialLines, imageUr
         />
       )}
     </main>
+  );
+}
+
+/**
+ * While a receipt is being read: offer to notify this device when it's done. Hidden where
+ * notifications can't work (a Safari tab on iPhone, blocked, unsupported browser).
+ */
+function NotifyMe() {
+  const [state, setState] = useState<PushState | null>(null);
+  const [busy, setBusy] = useState(false);
+  useEffect(() => { pushState().then(setState); }, []);
+
+  if (state === "on") {
+    return (
+      <p className="text-muted-foreground flex items-center gap-1.5 text-sm">
+        <BellRing className="size-4" /> You&apos;ll get a notification when it&apos;s ready.
+      </p>
+    );
+  }
+  if (state !== "off") return null;
+  return (
+    <Button variant="outline" disabled={busy} onClick={async () => {
+      setBusy(true);
+      try {
+        const next = await enablePush();
+        setState(next);
+        if (next === "denied") toast.error("Notifications are blocked. You can allow them in your phone's Settings.");
+      } catch (e) {
+        toast.error(`Couldn't turn on notifications: ${e instanceof Error ? e.message : String(e)}`);
+      } finally {
+        setBusy(false);
+      }
+    }}>
+      {busy ? <><Loader2 className="animate-spin" /> Turning on…</> : <><Bell /> Notify me when it&apos;s ready</>}
+    </Button>
   );
 }
 

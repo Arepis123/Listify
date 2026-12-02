@@ -22,6 +22,12 @@ supabase/     Postgres schema, RLS, storage   → Supabase (free)
 6. You review, fix anything, and confirm. Prices land on the list, in Price history and in
    Spending (per month, by category and store).
 
+**Notifications.** Reading a receipt takes minutes on the free server, so each phone can turn on
+"Receipt ready" in Settings (or tap "Notify me" while a receipt is being read). Everyone in the
+household is notified when a receipt is ready to review or couldn't be read. Web Push: free, no
+extra service. On iPhone it only works in the Home Screen app (iOS 16.4+), not in a Safari tab,
+and only in production builds (the service worker isn't registered by `next dev`).
+
 **Sold by weight?** Loose produce, meat and fish are priced per kg. When the receipt prints the
 weight (`0.385 KG X 5.99`) it's read automatically; when it only prints the total, type the
 weight from the price sticker on the review screen (`0.385` or `385g`). Once an item has been
@@ -61,7 +67,9 @@ before handing over a receipt, and the service keeps itself awake while it's rea
 2. Environment variables (see `web/.env.example`):
    `NEXT_PUBLIC_SUPABASE_URL`, `NEXT_PUBLIC_SUPABASE_PUBLISHABLE_KEY`,
    `SUPABASE_SECRET_KEY` (server-only; lets the OCR result be saved),
-   `OCR_SERVICE_URL`, `OCR_API_KEY`, `OCR_CALLBACK_ORIGIN` (your production URL).
+   `OCR_SERVICE_URL`, `OCR_API_KEY`, `OCR_CALLBACK_ORIGIN` (your production URL),
+   `NEXT_PUBLIC_VAPID_PUBLIC_KEY` and `VAPID_PRIVATE_KEY` (server-only) for notifications —
+   generate a pair with `npx web-push generate-vapid-keys`.
 3. Deploy. On iPhone: open in Safari → Share → **Add to Home Screen** for a full-screen app.
 
 ### Local development (no cloud accounts needed)
@@ -88,6 +96,8 @@ OCR_IMAGE_ORIGIN=http://host.docker.internal:55321     # OCR container -> local 
 DEV_LAN_HOSTS=<mac-lan-ip>                             # lets your iPhone load the dev server
 SUPABASE_SECRET_KEY=<from `npx supabase status`>       # server-only
 OCR_CALLBACK_ORIGIN=http://host.docker.internal:3001   # OCR container -> Next dev server
+NEXT_PUBLIC_VAPID_PUBLIC_KEY=<npx web-push generate-vapid-keys>
+VAPID_PRIVATE_KEY=<from the same command>              # server-only
 ```
 On iPhone (same Wi-Fi): open `http://<mac-lan-ip>:3001`.
 
@@ -101,6 +111,7 @@ cd web && npx tsx src/lib/categories.test.ts # item → aisle guesses
 cd web && npx tsx src/lib/receipt-lines.test.ts # duplicate scans merged
 cd web && npx tsx src/lib/spending.test.ts   # monthly / category totals
 cd web && npx tsx src/lib/prices.test.ts     # per-kg prices, weights from stickers
+cd web && npx tsx src/lib/push-message.test.ts # notification text
 ```
 
 ## Free-tier notes

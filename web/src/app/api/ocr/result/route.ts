@@ -3,6 +3,7 @@ import { NextResponse } from "next/server";
 import { createAdminClient } from "@/lib/supabase/admin";
 import { ocrConfig } from "@/lib/ocr";
 import { markFailed, saveOcrResult } from "@/lib/receipt-ocr";
+import { notifyHousehold, receiptMessage } from "@/lib/push";
 import type { OcrResult, Receipt } from "@/lib/types";
 
 export const dynamic = "force-dynamic";
@@ -42,5 +43,16 @@ export async function POST(req: Request) {
   const outcome = body.ok && body.result
     ? await saveOcrResult(supabase, receipt, body.result)
     : await markFailed(supabase, receipt.id, body.error ?? "The receipt reader couldn't read this photo.");
-  return NextResponse.json(outcome);
+
+  // tell the household it's ready (or that it failed): reading can take minutes on the free
+  // server, so people have usually left the app by now
+  const [{ data: fresh }, { data: list }] = await Promise.all([
+    supabase.from("receipts").select("*").eq("id", receipt.id).maybeSingle<Receipt>(),
+    receipt.list_id
+      ? supabase.from("lists").select("title").eq("id", receipt.list_id).maybeSingle<{ title: string }>()
+      : Promise.resolve({ data: null }),
+  ]);
+  const notified = await notifyHousehold(supabase, receipt.household_id,
+    receiptMessage(fresh ?? receipt, outcome.ok ? { ok: true, lines: outcome.lines } : { ok: false }, list?.title ?? null));
+  return NextResponse.json({ ...outcome, notified });
 }
