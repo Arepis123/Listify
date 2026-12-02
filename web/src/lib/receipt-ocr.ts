@@ -1,0 +1,55 @@
+import "server-only";
+import type { SupabaseClient } from "@supabase/supabase-js";
+import { matchLines } from "@/lib/matching";
+import { mergeDuplicateLines } from "@/lib/receipt-lines";
+import type { OcrResult, Receipt } from "@/lib/types";
+
+/** Turn an OCR result into receipt lines matched against the list, and mark the receipt for review. */
+export async function saveOcrResult(supabase: SupabaseClient, receipt: Receipt, ocr: OcrResult) {
+  if (!ocr.lines?.length) {
+    return markFailed(supabase, receipt.id, "No items found on this receipt. Try a clearer, flatter photo.");
+  }
+  // the same product scanned several times → one line with the quantity added up
+  const lines = mergeDuplicateLines(ocr.lines);
+
+  const [{ data: items }, { data: aliasRows }] = await Promise.all([
+    receipt.list_id
+      ? supabase.from("list_items").select("id, name").eq("list_id", receipt.list_id)
+      : Promise.resolve({ data: [] as { id: string; name: string }[] }),
+    supabase.from("item_aliases").select("receipt_key, item_name").eq("household_id", receipt.household_id),
+  ]);
+  const aliases = new Map((aliasRows ?? []).map((a) => [a.receipt_key as string, a.item_name as string]));
+  const matches = matchLines({ lines, items: items ?? [], aliases });
+
+  // a re-scan replaces previous lines
+  await supabase.from("receipt_lines").delete().eq("receipt_id", receipt.id);
+  const { error } = await supabase.from("receipt_lines").insert(
+    lines.map((l, i) => ({
+      receipt_id: receipt.id,
+      household_id: receipt.household_id,
+      position: i,
+      raw_name: l.raw_name,
+      quantity: l.quantity,
+      unit_price: l.unit_price,
+      line_total: l.line_total,
+      is_discount: l.is_discount,
+      ...matches[i],
+    })),
+  );
+  if (error) return markFailed(supabase, receipt.id, `Could not save lines: ${error.message}`);
+
+  await supabase.from("receipts").update({
+    status: "review",
+    error: null,
+    store_name: ocr.store_name,
+    purchased_at: ocr.purchased_at,
+    total: ocr.total,
+    raw_text: ocr.raw_text,
+  }).eq("id", receipt.id);
+  return { ok: true as const, lines: lines.length, merged: ocr.lines.length - lines.length };
+}
+
+export async function markFailed(supabase: SupabaseClient, receiptId: string, message: string) {
+  await supabase.from("receipts").update({ status: "failed", error: message }).eq("id", receiptId);
+  return { ok: false as const, error: message };
+}

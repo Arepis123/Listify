@@ -4,7 +4,7 @@ FROM python:3.11-slim
 RUN apt-get update && apt-get install -y --no-install-recommends libgl1 libglib2.0-0 \
     && rm -rf /var/lib/apt/lists/*
 
-# Hugging Face Spaces runs containers as uid 1000
+# run as an unprivileged user
 RUN useradd -m -u 1000 user
 USER user
 ENV HOME=/home/user PATH=/home/user/.local/bin:$PATH
@@ -21,5 +21,6 @@ COPY --chown=user . .
 # Load the engine once at build time so a broken model fails the build, not the first request
 RUN python -c "import app"
 
+# Render passes the port in $PORT; 7860 when run locally
 EXPOSE 7860
-CMD ["uvicorn", "app:app", "--host", "0.0.0.0", "--port", "7860"]
+CMD ["sh", "-c", "exec uvicorn app:app --host 0.0.0.0 --port ${PORT:-7860}"]

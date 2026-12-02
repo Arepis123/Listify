@@ -1,21 +1,64 @@
 "use client";
 
 import Link from "next/link";
-import { useEffect, useMemo, useRef, useState, useTransition } from "react";
+import { useEffect, useId, useMemo, useRef, useState, useTransition } from "react";
 import { useRouter } from "next/navigation";
 import type { RealtimePostgresChangesPayload } from "@supabase/supabase-js";
 import { createClient } from "@/lib/supabase/client";
 import { money, qty as fmtQty } from "@/lib/format";
-import type { List, ListItem, Receipt } from "@/lib/types";
+import type { Category, List, ListItem, Receipt } from "@/lib/types";
+import { UNCATEGORISED, guessCategoryFor } from "@/lib/categories";
 import { deleteList } from "../../../actions";
+import { ChevronLeft, Minus, MoreHorizontal, Pencil, Plus, RotateCcw, Tag, Trash2, X } from "lucide-react";
+import {
+  Dialog, DialogClose, DialogContent, DialogFooter, DialogHeader, DialogTitle,
+} from "@/components/ui/dialog";
+import { toast } from "sonner";
+import { Button, buttonVariants } from "@/components/ui/button";
+import { Badge } from "@/components/ui/badge";
+import { Checkbox } from "@/components/ui/checkbox";
+import { Input } from "@/components/ui/input";
+import { Progress } from "@/components/ui/progress";
+import {
+  DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuTrigger,
+} from "@/components/ui/dropdown-menu";
+import { ConfirmDialog } from "@/components/confirm-dialog";
+import { cn } from "@/lib/utils";
+import { LIST_SIZE_STYLES, type ListSize } from "@/lib/list-size";
+import {
+  DndContext, KeyboardSensor, MouseSensor, TouchSensor, closestCenter, useSensor, useSensors,
+  type DragEndEvent,
+} from "@dnd-kit/core";
+import {
+  SortableContext, arrayMove, sortableKeyboardCoordinates, useSortable, verticalListSortingStrategy,
+} from "@dnd-kit/sortable";
+import { restrictToVerticalAxis } from "@dnd-kit/modifiers";
+import { CSS } from "@dnd-kit/utilities";
 
 interface Props {
   initialList: List;
   initialItems: ListItem[];
   receipt: Receipt | null;
+  /** frequently bought names (quick-add chips are switched off for now) */
   suggestions: string[];
+  /** shopping row size, from Settings (per device) */
+  listSize: ListSize;
+  /** lower-cased item name -> category id this household used last time */
+  knownCategories: Record<string, string>;
+  /** household categories, in aisle order (set in Settings) */
+  categories: Category[];
   userId: string;
   memberNames: Record<string, string>;
+}
+
+/** crypto.randomUUID only exists on https/localhost; phones on the LAN dev server use http */
+function uuid(): string {
+  if (typeof crypto.randomUUID === "function") return crypto.randomUUID();
+  const b = crypto.getRandomValues(new Uint8Array(16));
+  b[6] = (b[6] & 0x0f) | 0x40;
+  b[8] = (b[8] & 0x3f) | 0x80;
+  const h = [...b].map((x) => x.toString(16).padStart(2, "0")).join("");
+  return `${h.slice(0, 8)}-${h.slice(8, 12)}-${h.slice(12, 16)}-${h.slice(16, 20)}-${h.slice(20)}`;
 }
 
 /** "2 milk", "milk x2", "1.5 kg chicken" -> { name, quantity, unit } */
@@ -35,16 +78,21 @@ function parseEntry(raw: string): { name: string; quantity: number; unit: string
   return { name: s.charAt(0).toUpperCase() + s.slice(1), quantity: quantity > 0 ? quantity : 1, unit };
 }
 
-export function ListView({ initialList, initialItems, receipt, suggestions, userId, memberNames }: Props) {
+interface Section { key: string; title: string; items: ListItem[] }
+
+export function ListView({ initialList, initialItems, receipt, knownCategories, categories, userId, memberNames, listSize }: Props) {
   const supabase = createClient();
   const router = useRouter();
   const [list, setList] = useState(initialList);
   const [items, setItems] = useState(initialItems);
   const [entry, setEntry] = useState("");
-  const [error, setError] = useState<string | null>(null);
-  const [menuOpen, setMenuOpen] = useState(false);
+  const [confirmDelete, setConfirmDelete] = useState(false);
+  const [renaming, setRenaming] = useState(false);
   const [, startTransition] = useTransition();
   const inputRef = useRef<HTMLInputElement>(null);
+  // categories picked in this session, so re-adding "milk" lands where you put it
+  const learned = useRef<Record<string, string | null>>({});
+  const catById = useMemo(() => new Map(categories.map((c) => [c.id, c])), [categories]);
 
   const mode = list.status;
 
@@ -69,32 +117,45 @@ export function ListView({ initialList, initialItems, receipt, suggestions, user
     return () => { supabase.removeChannel(channel); };
   }, [list.id, supabase]);
 
-  const sorted = useMemo(() => {
+  // grouped by aisle in store-walk order; while shopping, ticked items drop into "In trolley"
+  const sections = useMemo<Section[]>(() => {
     const byPos = [...items].sort((a, b) => a.position - b.position || a.created_at.localeCompare(b.created_at));
-    if (mode === "planning") return byPos;
-    return [...byPos.filter((i) => !i.checked), ...byPos.filter((i) => i.checked)];
-  }, [items, mode]);
+    const open = mode === "shopping" ? byPos.filter((i) => !i.checked) : byPos;
+    const groups = new Map<string, ListItem[]>();
+    for (const i of open) {
+      const id = i.category_id && catById.has(i.category_id) ? i.category_id : "";
+      groups.set(id, [...(groups.get(id) ?? []), i]);
+    }
+    // categories in their Settings order, then anything uncategorised
+    const out: Section[] = [...categories.map((c) => c.id), ""]
+      .filter((id) => groups.has(id))
+      .map((id) => {
+        const c = catById.get(id) ?? UNCATEGORISED;
+        return { key: id || "none", title: c.name, items: groups.get(id)! };
+      });
+    const ticked = mode === "shopping" ? byPos.filter((i) => i.checked) : [];
+    if (ticked.length) out.push({ key: "trolley", title: "In trolley", items: ticked });
+    return out;
+  }, [items, mode, categories, catById]);
 
   const checkedCount = items.filter((i) => i.checked).length;
   const spent = items.reduce((s, i) => s + Number(i.line_total ?? 0), 0);
-  const onList = useMemo(() => new Set(items.map((i) => i.name.toLowerCase())), [items]);
-  const quickAdds = suggestions
-    .filter((s) => !onList.has(s.toLowerCase()))
-    .filter((s) => !entry || s.toLowerCase().includes(entry.trim().toLowerCase()))
-    .slice(0, 10);
 
   function fail(msg: string, rollback: () => void) {
     rollback();
-    setError(msg);
-    setTimeout(() => setError(null), 4000);
+    toast.error(msg);
   }
 
   async function addItem(raw: string) {
     if (!raw.trim()) return;
     const parsed = parseEntry(raw);
+    const key = parsed.name.toLowerCase();
+    const category_id = key in learned.current ? learned.current[key]
+      : knownCategories[key] && catById.has(knownCategories[key]) ? knownCategories[key]
+      : guessCategoryFor(parsed.name, categories)?.id ?? null;
     const temp: ListItem = {
-      id: crypto.randomUUID(), list_id: list.id, household_id: list.household_id,
-      name: parsed.name, quantity: parsed.quantity, unit: parsed.unit, note: null,
+      id: uuid(), list_id: list.id, household_id: list.household_id,
+      name: parsed.name, quantity: parsed.quantity, unit: parsed.unit, note: null, category_id,
       checked: false, checked_by: null, checked_at: null, unit_price: null, line_total: null,
       position: Math.max(0, ...items.map((i) => i.position)) + 1, created_at: new Date().toISOString(),
     };
@@ -103,7 +164,7 @@ export function ListView({ initialList, initialItems, receipt, suggestions, user
     inputRef.current?.focus();
     const { id, list_id, household_id, name, quantity, unit, position } = temp;
     const { error } = await supabase.from("list_items")
-      .insert({ id, list_id, household_id, name, quantity, unit, position });
+      .insert({ id, list_id, household_id, name, quantity, unit, position, category_id });
     if (error) fail(`Couldn't add "${name}"`, () => setItems((cur) => cur.filter((i) => i.id !== temp.id)));
   }
 
@@ -112,6 +173,17 @@ export function ListView({ initialList, initialItems, receipt, suggestions, user
     const { error } = await supabase.from("list_items").update(patch).eq("id", item.id);
     if (error) fail("Couldn't save — check your connection", () =>
       setItems((cur) => cur.map((i) => (i.id === item.id ? item : i))));
+  }
+
+  function renameItem(item: ListItem, raw: string) {
+    const name = raw.trim().slice(0, 120);
+    if (!name || name === item.name) return;
+    patchItem(item, { name });
+  }
+
+  function setCategory(item: ListItem, category_id: string | null) {
+    learned.current[item.name.toLowerCase()] = category_id;
+    patchItem(item, { category_id });
   }
 
   function toggle(item: ListItem) {
@@ -124,10 +196,67 @@ export function ListView({ initialList, initialItems, receipt, suggestions, user
     });
   }
 
+  // ---- drag to reorder (planning only) ----
+  // stable id so server and browser render the same accessibility ids (avoids a hydration warning)
+  const dndId = useId();
+  const sensors = useSensors(
+    // mouse: start after a small move; touch: press-and-hold so normal swipes still scroll
+    useSensor(MouseSensor, { activationConstraint: { distance: 5 } }),
+    useSensor(TouchSensor, { activationConstraint: { delay: 250, tolerance: 6 } }),
+    useSensor(KeyboardSensor, { coordinateGetter: sortableKeyboardCoordinates }),
+  );
+  // every planning item in on-screen order, and which section (category) each sits in
+  const planningOrder = useMemo(() => sections.flatMap((sec) => sec.items), [sections]);
+  const sectionOf = useMemo(
+    () => new Map(sections.flatMap((sec) => sec.items.map((i) => [i.id, sec.key] as const))),
+    [sections],
+  );
+
+  async function onDragEnd({ active, over }: DragEndEvent) {
+    if (!over || active.id === over.id) return;
+    const from = planningOrder.findIndex((i) => i.id === active.id);
+    const to = planningOrder.findIndex((i) => i.id === over.id);
+    if (from < 0 || to < 0) return;
+
+    // dropped among another section's items → it takes that category
+    const target = sectionOf.get(String(over.id));
+    const moved = planningOrder[from];
+    const category_id = target === "none" ? null : (target ?? moved.category_id);
+    if (category_id !== moved.category_id) learned.current[moved.name.toLowerCase()] = category_id;
+
+    const next = arrayMove(planningOrder, from, to).map((i, n) => ({
+      ...i, position: n + 1, ...(i.id === moved.id ? { category_id } : {}),
+    }));
+    const changed = next.filter((i) => {
+      const old = items.find((x) => x.id === i.id);
+      return old && (old.position !== i.position || old.category_id !== i.category_id);
+    });
+    if (!changed.length) return;
+
+    const prev = items;
+    setItems((cur) => cur.map((i) => next.find((n) => n.id === i.id) ?? i));
+    const results = await Promise.all(changed.map((i) =>
+      supabase.from("list_items")
+        .update(i.id === moved.id ? { position: i.position, category_id } : { position: i.position })
+        .eq("id", i.id)));
+    if (results.some((r) => r.error)) fail("Couldn't reorder — check your connection", () => setItems(prev));
+  }
+
   async function removeItem(item: ListItem) {
     setItems((cur) => cur.filter((i) => i.id !== item.id));
     const { error } = await supabase.from("list_items").delete().eq("id", item.id);
-    if (error) fail("Couldn't delete", () => setItems((cur) => [...cur, item]));
+    if (error) return fail("Couldn't delete", () => setItems((cur) => [...cur, item]));
+    // a swipe is easy to do by accident, so offer a quick way back
+    toast(`Removed "${item.name}"`, { action: { label: "Undo", onClick: () => restoreItem(item) } });
+  }
+
+  async function restoreItem(item: ListItem) {
+    setItems((cur) => (cur.some((i) => i.id === item.id) ? cur : [...cur, item]));
+    const { id, list_id, household_id, name, quantity, unit, note, category_id, position,
+      checked, checked_by, checked_at, unit_price, line_total } = item;
+    const { error } = await supabase.from("list_items").insert({ id, list_id, household_id, name, quantity, unit,
+      note, category_id, position, checked, checked_by, checked_at, unit_price, line_total });
+    if (error) fail(`Couldn't restore "${name}"`, () => setItems((cur) => cur.filter((i) => i.id !== id)));
   }
 
   async function setStatus(status: List["status"]) {
@@ -139,80 +268,115 @@ export function ListView({ initialList, initialItems, receipt, suggestions, user
     else startTransition(() => router.refresh());
   }
 
+  async function rename(raw: string) {
+    const title = raw.trim().slice(0, 120);
+    setRenaming(false);
+    if (!title || title === list.title) return;
+    const prev = list;
+    setList({ ...list, title });
+    const { error } = await supabase.from("lists").update({ title }).eq("id", list.id);
+    if (error) fail("Couldn't rename list", () => setList(prev));
+    else startTransition(() => router.refresh());
+  }
+
   async function finishShopping() {
+    if (checkedCount === 0) return;
     await setStatus("done");
     router.push(`/lists/${list.id}/receipt`);
   }
 
   return (
     <main className="px-4 pt-4">
-      <header className="mb-4 flex items-start gap-2">
-        <Link href="/" className="btn btn-ghost btn-circle btn-sm shrink-0" aria-label="Back">
-          <svg viewBox="0 0 24 24" className="h-5 w-5" fill="none" stroke="currentColor" strokeWidth={2}><path d="M15 18l-6-6 6-6" /></svg>
+      <header className="mb-4 flex items-start gap-1">
+        <Link href="/" aria-label="Back" className={cn(buttonVariants({ variant: "ghost", size: "icon" }), "-ml-2 shrink-0")}>
+          <ChevronLeft className="size-5" />
         </Link>
-        <div className="min-w-0 flex-1">
-          <h1 className="truncate text-xl font-semibold">{list.title}</h1>
-          <p className="text-base-content/60 text-sm">
-            {mode === "planning" && `${items.length} item${items.length === 1 ? "" : "s"} · planning`}
+        <div className="min-w-0 flex-1 pt-1">
+          <h1 className="truncate text-xl font-semibold tracking-tight">{list.title}</h1>
+          <p className="text-muted-foreground text-sm">
+            {mode === "planning" && `${items.length} item${items.length === 1 ? "" : "s"} · Planning`}
             {mode === "shopping" && `${checkedCount} of ${items.length} in trolley`}
             {mode === "done" && (spent > 0 ? `Spent ${money(spent)}${list.store_name ? ` at ${list.store_name}` : ""}` : "Shopping done")}
           </p>
         </div>
-        <div className={`dropdown dropdown-end ${menuOpen ? "dropdown-open" : ""}`}>
-          <button className="btn btn-ghost btn-circle btn-sm" aria-label="More" onClick={() => setMenuOpen((o) => !o)}>
-            <svg viewBox="0 0 24 24" className="h-5 w-5" fill="currentColor"><circle cx="5" cy="12" r="1.8" /><circle cx="12" cy="12" r="1.8" /><circle cx="19" cy="12" r="1.8" /></svg>
-          </button>
-          {menuOpen && (
-            <ul className="menu dropdown-content rounded-box border border-base-300 bg-base-100 z-10 mt-1 w-52 p-1 shadow-lg">
-              {mode !== "planning" && (
-                <li><button onClick={() => { setMenuOpen(false); setStatus("planning"); }}>Back to planning</button></li>
-              )}
-              <li>
-                <form action={deleteList.bind(null, list.id)} className="p-0"
-                  onSubmit={(e) => { if (!confirm("Delete this list?")) e.preventDefault(); }}>
-                  <button className="text-error w-full px-3 py-1.5 text-left">Delete list</button>
-                </form>
-              </li>
-            </ul>
-          )}
-        </div>
+        <DropdownMenu>
+          <DropdownMenuTrigger asChild>
+            <Button variant="ghost" size="icon" aria-label="More" className="-mr-2"><MoreHorizontal className="size-5" /></Button>
+          </DropdownMenuTrigger>
+          <DropdownMenuContent align="end" className="w-48">
+            <DropdownMenuItem onSelect={() => setRenaming(true)}><Pencil /> Rename list</DropdownMenuItem>
+            {mode !== "planning" && (
+              <DropdownMenuItem onSelect={() => setStatus("planning")}><RotateCcw /> Back to planning</DropdownMenuItem>
+            )}
+            <DropdownMenuItem variant="destructive" onSelect={() => setConfirmDelete(true)}><Trash2 /> Delete list</DropdownMenuItem>
+          </DropdownMenuContent>
+        </DropdownMenu>
+        <Dialog open={renaming} onOpenChange={setRenaming}>
+          <DialogContent className="sm:max-w-sm">
+            <DialogHeader>
+              <DialogTitle>Rename list</DialogTitle>
+            </DialogHeader>
+            <form onSubmit={(e) => { e.preventDefault(); rename(String(new FormData(e.currentTarget).get("title") ?? "")); }}
+              className="space-y-4">
+              <Input name="title" defaultValue={list.title} maxLength={120} required autoFocus
+                aria-label="List name" enterKeyHint="done" onFocus={(e) => e.currentTarget.select()} />
+              <DialogFooter>
+                <DialogClose asChild><Button type="button" variant="outline">Cancel</Button></DialogClose>
+                <Button>Save</Button>
+              </DialogFooter>
+            </form>
+          </DialogContent>
+        </Dialog>
+        <ConfirmDialog open={confirmDelete} onOpenChange={setConfirmDelete}
+          title="Delete this list?" description="Its items, ticks and receipt are removed for everyone in the household."
+          onConfirm={() => startTransition(() => deleteList(list.id))} />
       </header>
 
       {mode === "shopping" && items.length > 0 && (
-        <progress className="progress progress-primary mb-4 w-full" value={checkedCount} max={items.length} />
+        <Progress value={(checkedCount / items.length) * 100} className="mb-4" aria-label="Shopping progress" />
       )}
 
       {mode !== "done" && (
-        <form onSubmit={(e) => { e.preventDefault(); addItem(entry); }} className="mb-3">
+        <form onSubmit={(e) => { e.preventDefault(); addItem(entry); }} className="mb-4">
           <div className="flex gap-2">
-            <input ref={inputRef} value={entry} onChange={(e) => setEntry(e.target.value)}
+            <Input ref={inputRef} value={entry} onChange={(e) => setEntry(e.target.value)}
               placeholder={mode === "shopping" ? "Forgot something?" : "Add item, e.g. 2 milk"}
-              className="input w-full" enterKeyHint="done" autoComplete="off" />
-            <button className="btn btn-primary shrink-0" disabled={!entry.trim()}>Add</button>
+              enterKeyHint="done" autoComplete="off" />
+            <Button className="shrink-0" disabled={!entry.trim()}><Plus /> Add</Button>
           </div>
-          {mode === "planning" && quickAdds.length > 0 && (
-            <div className="mt-2 flex gap-2 overflow-x-auto pb-1 [scrollbar-width:none]">
-              {quickAdds.map((s) => (
-                <button key={s} type="button" onClick={() => addItem(s)}
-                  className="btn btn-sm btn-outline shrink-0 rounded-full border-base-300 font-normal">+ {s}</button>
-              ))}
-            </div>
-          )}
         </form>
       )}
 
       {items.length === 0 ? (
-        <p className="text-base-content/60 py-10 text-center text-sm">Nothing on this list yet.</p>
+        <p className="text-muted-foreground py-10 text-center text-sm">Nothing on this list yet.</p>
       ) : (
-        <ul className="rounded-box border border-base-300 bg-base-100 divide-y divide-base-300 overflow-hidden">
-          {sorted.map((item) => (
-            <ItemRow key={item.id} item={item} mode={mode}
-              who={item.checked_by && item.checked_by !== userId ? memberNames[item.checked_by] : undefined}
-              onToggle={() => toggle(item)}
-              onQty={(q) => patchItem(item, { quantity: q })}
-              onRemove={() => removeItem(item)} />
+        <DndContext id={dndId} sensors={sensors} collisionDetection={closestCenter} onDragEnd={onDragEnd}
+          modifiers={[restrictToVerticalAxis]}>
+        <SortableContext items={planningOrder.map((i) => i.id)} strategy={verticalListSortingStrategy}
+          disabled={mode !== "planning"}>
+        <div className="space-y-5">
+          {sections.map((sec) => (
+            <section key={sec.key} aria-label={sec.title}>
+              <h2 className="text-muted-foreground mb-1.5 flex items-center justify-between px-1 text-xs font-medium uppercase tracking-wider">
+                <span>{sec.title}</span>
+                <span className="tabular-nums">{sec.items.length}</span>
+              </h2>
+              <ul className="rounded-xl border bg-card divide-y [&>li:first-child]:rounded-t-xl [&>li:last-child]:rounded-b-xl">
+                {sec.items.map((item) => (
+                  <ItemRow key={item.id} item={item} mode={mode} categories={categories} size={listSize}
+                    who={item.checked_by && item.checked_by !== userId ? memberNames[item.checked_by] : undefined}
+                    onToggle={() => toggle(item)}
+                    onQty={(q) => patchItem(item, { quantity: q })}
+                    onCategory={(c) => setCategory(item, c)}
+                    onRemove={() => removeItem(item)}
+                    onRename={(name) => renameItem(item, name)} />
+                ))}
+              </ul>
+            </section>
           ))}
-        </ul>
+        </div>
+        </SortableContext>
+        </DndContext>
       )}
 
       {mode === "done" && spent > 0 && (
@@ -221,24 +385,24 @@ export function ListView({ initialList, initialItems, receipt, suggestions, user
         </div>
       )}
 
-      {error && (
-        <div className="toast toast-center bottom-[calc(5rem+env(safe-area-inset-bottom))] z-30">
-          <div className="alert alert-error text-sm shadow-lg"><span>{error}</span></div>
-        </div>
-      )}
-
       <div className="sticky bottom-[calc(4.5rem+env(safe-area-inset-bottom))] mt-6 pb-2">
         {mode === "planning" && items.length > 0 && (
-          <button className="btn btn-primary btn-lg btn-block shadow-lg" onClick={() => setStatus("shopping")}>Start shopping</button>
+          <Button size="lg" className="w-full shadow-lg" onClick={() => setStatus("shopping")}>Start shopping</Button>
         )}
         {mode === "shopping" && (
-          <button className="btn btn-primary btn-lg btn-block shadow-lg" onClick={finishShopping}>
-            Finish & scan receipt
-          </button>
+          <>
+            <Button size="lg" className="w-full shadow-lg" onClick={finishShopping} disabled={checkedCount === 0}>
+              Finish & scan receipt
+            </Button>
+          </>
         )}
         {mode === "done" && (
-          <Link href={`/lists/${list.id}/receipt`} className="btn btn-primary btn-lg btn-block shadow-lg">
-            {!receipt ? "Scan receipt" : receipt.status === "confirmed" ? "View receipt" : "Continue receipt review"}
+          <Link href={`/lists/${list.id}/receipt`} className={cn(buttonVariants({ size: "lg" }), "w-full shadow-lg")}>
+            {!receipt ? "Scan receipt"
+              : receipt.status === "confirmed" ? "View receipt"
+              : receipt.status === "processing" ? "Reading receipt… (tap to check)"
+              : receipt.status === "review" ? "Receipt ready — review it"
+              : "Continue receipt"}
           </Link>
         )}
       </div>
@@ -246,40 +410,173 @@ export function ListView({ initialList, initialItems, receipt, suggestions, user
   );
 }
 
-function ItemRow({ item, mode, who, onToggle, onQty, onRemove }: {
-  item: ListItem; mode: List["status"]; who?: string;
-  onToggle: () => void; onQty: (q: number) => void; onRemove: () => void;
+function ItemRow({ item, mode, categories, size, who, onToggle, onQty, onCategory, onRemove, onRename }: {
+  item: ListItem; mode: List["status"]; categories: Category[]; size: ListSize; who?: string;
+  onToggle: () => void; onQty: (q: number) => void; onCategory: (c: string | null) => void; onRemove: () => void;
+  onRename: (name: string) => void;
 }) {
   const q = Number(item.quantity);
   const label = `${fmtQty(q)}${item.unit ? ` ${item.unit}` : ""}`;
 
   if (mode === "planning") {
-    return (
-      <li className="flex items-center gap-2 px-4 py-2.5">
-        <span className="min-w-0 flex-1 truncate">{item.name}</span>
-        <div className="join">
-          <button className="btn btn-sm join-item" aria-label="Decrease" onClick={() => q > 1 && onQty(q - 1)}>−</button>
-          <span className="join-item flex min-w-10 items-center justify-center bg-base-200 px-1 text-sm tabular-nums">{label}</span>
-          <button className="btn btn-sm join-item" aria-label="Increase" onClick={() => onQty(q + 1)}>+</button>
-        </div>
-        <button className="btn btn-ghost btn-circle btn-sm text-base-content/60" aria-label={`Remove ${item.name}`} onClick={onRemove}>✕</button>
-      </li>
-    );
+    return <PlanningRow item={item} label={label} q={q} categories={categories} size={size}
+      onQty={onQty} onCategory={onCategory} onRemove={onRemove} onRename={onRename} />;
+  }
+
+  const id = `item-${item.id}`;
+  const st = LIST_SIZE_STYLES[size];
+  return (
+    <li>
+      {/* the whole row is the checkbox's label, so the tap target is big */}
+      <label htmlFor={id} className={cn("flex w-full items-center rounded-[inherit] px-4", st.row, mode === "shopping" && "cursor-pointer active:bg-muted")}>
+        <Checkbox id={id} checked={item.checked} disabled={mode === "done"} onCheckedChange={onToggle}
+          className={cn(st.check, "disabled:cursor-default disabled:opacity-100")} />
+        <span className="min-w-0 flex-1">
+          <span className={cn("block truncate", st.text, item.checked && mode === "shopping" && "text-muted-foreground line-through")}>{item.name}</span>
+          {who && <span className="text-muted-foreground block text-xs">by {who}</span>}
+        </span>
+        {q !== 1 || item.unit ? <Badge variant="secondary" className="tabular-nums">×{label}</Badge> : null}
+        {item.line_total != null && <span className="text-sm font-medium tabular-nums">{money(item.line_total)}</span>}
+      </label>
+    </li>
+  );
+}
+
+/** Planning row: press-and-hold (or mouse-drag) the name to reorder / move to another category. */
+const REVEAL = 88; // px the row slides open to show the Delete button
+
+function PlanningRow({ item, label, q, categories, size, onQty, onCategory, onRemove, onRename }: {
+  item: ListItem; label: string; q: number; categories: Category[]; size: ListSize;
+  onQty: (q: number) => void; onCategory: (c: string | null) => void; onRemove: () => void;
+  onRename: (name: string) => void;
+}) {
+  const { attributes, listeners, setNodeRef, setActivatorNodeRef, transform, transition, isDragging } =
+    useSortable({ id: item.id });
+  const st = LIST_SIZE_STYLES[size];
+
+  // tap the name to rename it; press-and-hold (touch) or drag (mouse) still reorders
+  const [editing, setEditing] = useState(false);
+  // a drag ends with a click on the name — don't treat that as "rename"
+  const dragged = useRef(false);
+  useEffect(() => {
+    if (isDragging) { dragged.current = true; return; }
+    const t = setTimeout(() => { dragged.current = false; }, 150);
+    return () => clearTimeout(t);
+  }, [isDragging]);
+  function onNameClick() {
+    if (dragged.current) { dragged.current = false; return; }
+    setEditing(true);
+  }
+
+  // ---- swipe left to delete (touch only; mouse users keep the ✕ button) ----
+  const [dx, setDx] = useState(0);          // current slide offset (≤ 0)
+  const [settling, setSettling] = useState(false); // animate snaps, not finger-follow
+  const rowRef = useRef<HTMLDivElement>(null);
+  const gesture = useRef<{ x: number; y: number; base: number; swiping: boolean; moved: boolean } | null>(null);
+
+  function onPointerDown(e: React.PointerEvent) {
+    if (e.pointerType !== "touch" || isDragging) return;
+    gesture.current = { x: e.clientX, y: e.clientY, base: dx, swiping: false, moved: false };
+    setSettling(false);
+  }
+  function onPointerMove(e: React.PointerEvent) {
+    const g = gesture.current;
+    if (!g || isDragging) return;
+    const mx = e.clientX - g.x, my = e.clientY - g.y;
+    if (!g.swiping) {
+      if (Math.abs(mx) < 8) return;
+      if (Math.abs(my) > Math.abs(mx)) { gesture.current = null; return; } // vertical: let the page scroll
+      g.swiping = true;
+      e.currentTarget.setPointerCapture(e.pointerId);
+    }
+    g.moved = true;
+    const width = rowRef.current?.offsetWidth ?? 360;
+    setDx(Math.max(-width, Math.min(0, g.base + mx)));
+  }
+  function onPointerUp() {
+    const g = gesture.current;
+    gesture.current = null;
+    if (!g?.swiping) return;
+    const width = rowRef.current?.offsetWidth ?? 360;
+    setSettling(true);
+    if (dx < -width * 0.55) { setDx(-width); setTimeout(onRemove, 180); } // long swipe: delete
+    else setDx(dx < -REVEAL / 2 ? -REVEAL : 0);                            // short: open or close
+  }
+  // after a swipe, swallow the click so it doesn't press a button under the finger;
+  // and tapping an open row closes it
+  function onClickCapture(e: React.MouseEvent) {
+    if (gesture.current?.moved || dx !== 0) {
+      e.preventDefault(); e.stopPropagation();
+      if (dx !== 0 && !gesture.current) { setSettling(true); setDx(0); }
+    }
   }
 
   return (
-    <li>
-      <button onClick={mode === "shopping" ? onToggle : undefined} disabled={mode === "done"}
-        className="flex w-full items-center gap-3 px-4 py-3.5 text-left active:bg-base-200 disabled:active:bg-transparent">
-        <input type="checkbox" readOnly tabIndex={-1} checked={item.checked}
-          className="checkbox checkbox-primary pointer-events-none rounded-full" aria-hidden />
-        <span className="min-w-0 flex-1">
-          <span className={`block truncate ${item.checked && mode === "shopping" ? "text-base-content/60 line-through" : ""}`}>{item.name}</span>
-          {who && <span className="text-base-content/60 block text-xs">by {who}</span>}
-        </span>
-        {q !== 1 || item.unit ? <span className="text-base-content/60 text-sm tabular-nums">×{label}</span> : null}
-        {item.line_total != null && <span className="text-sm font-medium tabular-nums">{money(item.line_total)}</span>}
-      </button>
+    <li ref={setNodeRef} style={{ transform: CSS.Transform.toString(transform), transition }}
+      className={cn("relative overflow-hidden",
+        isDragging && "z-10 rounded-lg shadow-lg ring-1 ring-border")}>
+      {/* revealed behind the row as it slides left (only drawn while open, so no red edge at rounded corners) */}
+      <div aria-hidden={dx === 0} className={cn("absolute inset-0 flex items-center justify-end", dx !== 0 && "bg-destructive")}>
+        <button type="button" tabIndex={dx === 0 ? -1 : 0} onClick={onRemove}
+          className={cn("flex h-full items-center justify-center gap-1.5 text-sm font-medium text-white", dx === 0 && "invisible")}
+          style={{ width: Math.max(REVEAL, -dx) }}>
+          <Trash2 className="size-4" /> Delete
+        </button>
+      </div>
+      <div ref={rowRef}
+        onPointerDown={onPointerDown} onPointerMove={onPointerMove} onPointerUp={onPointerUp}
+        onPointerCancel={() => { gesture.current = null; setSettling(true); setDx(dx < -REVEAL / 2 ? -REVEAL : 0); }}
+        onClickCapture={onClickCapture}
+        style={{ transform: `translateX(${dx}px)`, transition: settling ? "transform 180ms ease-out" : undefined }}
+        className={cn("relative flex touch-pan-y items-center gap-1 bg-card pr-2 pl-1", st.planRow)}>
+        <CategoryPicker item={item} categories={categories} onChange={onCategory} className={st.icon} />
+        {editing ? (
+          <Input autoFocus defaultValue={item.name} maxLength={120} aria-label="Item name" enterKeyHint="done"
+            className={cn("h-8 min-w-0 flex-1 px-2", st.text)}
+            onFocus={(e) => e.currentTarget.select()}
+            onBlur={(e) => { onRename(e.target.value); setEditing(false); }}
+            onKeyDown={(e) => {
+              if (e.key === "Enter") e.currentTarget.blur();
+              if (e.key === "Escape") { e.currentTarget.value = item.name; e.currentTarget.blur(); }
+            }} />
+        ) : (
+          <span ref={setActivatorNodeRef} {...attributes} {...listeners} onClick={onNameClick}
+            aria-label={`${item.name}. Tap to rename, press and hold to move`}
+            className={cn("min-w-0 flex-1 cursor-grab truncate select-none [-webkit-touch-callout:none] active:cursor-grabbing", st.text)}>
+            {item.name}
+          </span>
+        )}
+        <div className="flex items-center rounded-lg border">
+          <Button variant="ghost" size="icon-sm" className={st.step} aria-label="Decrease" disabled={q <= 1}
+            onClick={() => q > 1 && onQty(q - 1)}><Minus /></Button>
+          <span className={cn("px-1 text-center tabular-nums", st.qty)}>{label}</span>
+          <Button variant="ghost" size="icon-sm" className={st.step} aria-label="Increase" onClick={() => onQty(q + 1)}><Plus /></Button>
+        </div>
+        {/* touchscreens swipe instead (✕ kept for screen readers); mouse/trackpad users see it */}
+        <Button variant="ghost" size="icon" className={cn("text-muted-foreground pointer-coarse:sr-only", st.icon)}
+          aria-label={`Remove ${item.name}`} onClick={onRemove}>
+          <X />
+        </Button>
+      </div>
     </li>
+  );
+}
+
+/** Tag icon over an invisible native <select>: iOS shows its own picker wheel. */
+function CategoryPicker({ item, categories, onChange, className }: {
+  item: ListItem; categories: Category[]; onChange: (c: string | null) => void; className?: string;
+}) {
+  const cat = categories.find((c) => c.id === item.category_id) ?? null;
+  const shown = cat ?? UNCATEGORISED;
+  return (
+    <label className={cn(buttonVariants({ variant: "ghost", size: "icon" }), "text-muted-foreground relative overflow-hidden", className)}>
+      <Tag aria-hidden />
+      <select value={cat?.id ?? ""} onChange={(e) => onChange(e.target.value || null)}
+        aria-label={`Category for ${item.name}: ${shown.name}`}
+        className="absolute inset-0 size-full cursor-pointer appearance-none opacity-0">
+        {categories.map((c) => <option key={c.id} value={c.id}>{c.name}</option>)}
+        <option value="">{UNCATEGORISED.name}</option>
+      </select>
+    </label>
   );
 }

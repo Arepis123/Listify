@@ -8,6 +8,6 @@ export async function proxy(request: NextRequest) {
 export const config = {
   matcher: [
     // everything except static assets
-    "/((?!_next/static|_next/image|favicon.ico|icon.svg|apple-icon|manifest.webmanifest|.*\\.(?:png|jpg|jpeg|svg|webp)$).*)",
+    "/((?!_next/static|_next/image|favicon.ico|icon.png|apple-icon|manifest.webmanifest|.*\\.(?:png|jpg|jpeg|svg|webp)$).*)",
   ],
 };

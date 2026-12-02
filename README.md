@@ -4,8 +4,8 @@ Shared grocery lists for a household. Plan at home, tick items in the aisle, the
 photograph the receipt — items and prices are read automatically and saved.
 
 ```
-web/          Next.js 16 + daisyUI app        → Vercel (free)
-ocr-service/  Python FastAPI + RapidOCR       → Hugging Face Spaces (free, Docker)
+web/          Next.js 16 + shadcn/ui app      → Vercel (free)
+ocr-service/  Python FastAPI + RapidOCR       → Render (free, Docker)
 supabase/     Postgres schema, RLS, storage   → Supabase (free)
 ```
 
@@ -27,46 +27,68 @@ Why the OCR is not on Vercel: Python OCR libraries exceed Vercel's 250 MB functi
 
 ### 1. Supabase
 1. Create a project at supabase.com.
-2. SQL Editor → paste and run `supabase/migrations/20261201000000_init.sql`.
+2. SQL Editor → paste and run each file in `supabase/migrations/` in name order (oldest first), or `npx supabase link && npx supabase db push`.
 3. Authentication → Sign In / Providers → Email: either keep "Confirm email" on (free tier
    sends only a few emails per hour) or turn it off for a family-only app.
 4. Project Settings → API: copy the Project URL and the publishable (or anon) key.
 
-### 2. OCR service on Hugging Face Spaces
-1. Create a Space → SDK **Docker** → blank. Free CPU hardware is fine.
-2. Space → Settings → Variables and secrets:
-   - Secret `OCR_API_KEY` = output of `openssl rand -hex 32`
-   - Variable `ALLOWED_IMAGE_HOST` = `<your-project-ref>.supabase.co`
-3. Push the contents of `ocr-service/` to the Space repo:
-   ```bash
-   git clone https://huggingface.co/spaces/<you>/listify-ocr hf-space
-   cp -r ocr-service/* hf-space/ && cd hf-space && git add . && git commit -m "OCR" && git push
-   ```
-4. Your service URL is `https://<you>-listify-ocr.hf.space` (check `/health`).
+### 2. OCR service on Render (free)
+Hugging Face Docker Spaces now need a paid plan, so the OCR runs on Render's free plan.
+It only gets ~0.1 CPU, so a receipt takes about a minute: the app reads receipts in the
+background and shows "Ready to review" when done.
+1. Push this repo to GitHub.
+2. render.com → New → **Blueprint** → pick the repo. It reads `render.yaml`.
+3. When asked, set `OCR_API_KEY` to a long random string (`openssl rand -hex 32`); leave
+   `ALLOWED_IMAGE_HOST` / `ALLOWED_CALLBACK_HOST` empty until you know them, then set them to
+   `<project-ref>.supabase.co` and your Vercel domain.
+4. Your service URL is `https://listify-ocr.onrender.com` (check `/health`).
 
-Free Spaces sleep after ~48 h idle; the app wakes it automatically and shows progress.
+Free Render services sleep after 15 min without requests; the app wakes it (about a minute)
+before handing over a receipt, and the service keeps itself awake while it's reading.
 
 ### 3. Web app on Vercel
 1. Import the repo in Vercel and set **Root Directory** to `web`.
 2. Environment variables (see `web/.env.example`):
    `NEXT_PUBLIC_SUPABASE_URL`, `NEXT_PUBLIC_SUPABASE_PUBLISHABLE_KEY`,
-   `OCR_SERVICE_URL`, `OCR_API_KEY`.
+   `SUPABASE_SECRET_KEY` (server-only; lets the OCR result be saved),
+   `OCR_SERVICE_URL`, `OCR_API_KEY`, `OCR_CALLBACK_ORIGIN` (your production URL).
 3. Deploy. On iPhone: open in Safari → Share → **Add to Home Screen** for a full-screen app.
 
-### Local development
+### Local development (no cloud accounts needed)
 ```bash
-cd web && cp .env.example .env.local   # fill in values
-npm install && npm run dev
+npx supabase start            # local Supabase in Docker on ports 553xx; applies migrations
+                              # Studio: http://127.0.0.1:55323
 
-cd ocr-service && docker build -t listify-ocr . && docker run -p 7860:7860 -e OCR_API_KEY=dev listify-ocr
-# then OCR_SERVICE_URL=http://localhost:7860 — note the service only fetches https image URLs,
-# which Supabase signed URLs are.
+cd ocr-service && docker build -t listify-ocr .
+docker run -d --name listify-ocr-dev -p 7860:7860 \
+  -e OCR_API_KEY=<same as web/.env.local> -e ALLOW_HTTP=1 \
+  -e ALLOWED_IMAGE_HOST=host.docker.internal -e ALLOWED_CALLBACK_HOST=host.docker.internal \
+  listify-ocr
+# to feel Render's free plan locally, add: --cpus=0.1 --memory=512m -e OCR_THREADS=1
+
+cd web && npm install && npx next dev -p 3001 -H 0.0.0.0
 ```
+`web/.env.local` for local use:
+```
+NEXT_PUBLIC_SUPABASE_URL=http://<mac-lan-ip>:55321     # or 127.0.0.1 for Mac-only
+NEXT_PUBLIC_SUPABASE_PUBLISHABLE_KEY=<from `npx supabase status`>
+OCR_SERVICE_URL=http://localhost:7860
+OCR_API_KEY=<random>
+OCR_IMAGE_ORIGIN=http://host.docker.internal:55321     # OCR container -> local storage
+DEV_LAN_HOSTS=<mac-lan-ip>                             # lets your iPhone load the dev server
+SUPABASE_SECRET_KEY=<from `npx supabase status`>       # server-only
+OCR_CALLBACK_ORIGIN=http://host.docker.internal:3001   # OCR container -> Next dev server
+```
+On iPhone (same Wi-Fi): open `http://<mac-lan-ip>:3001`.
+
+Stop everything: `npx supabase stop` · `docker stop listify-ocr-dev` · Ctrl+C the dev server.
 
 ### Tests
 ```bash
 cd ocr-service && python3 test_parser.py     # receipt parsing
 cd web && npx tsx src/lib/matching.test.ts   # receipt ↔ list matching
+cd web && npx tsx src/lib/categories.test.ts # item → aisle guesses
+cd web && npx tsx src/lib/receipt-lines.test.ts # duplicate scans merged
 ```
 
 ## Free-tier notes

@@ -79,9 +79,9 @@ _TRAILING_PRICE = re.compile(
     rf"^(?P<body>.*?)\s*(?:RM\s*)?(?P<price>{MONEY})\s*(?P<neg>-)?\s*(?:[A-Z*]{{1,2}})?\s*$",
     re.IGNORECASE,
 )
-# "2 X 3.49", "2 @ 3.49", "2x RM3.49", "0.532 KG X 12.90"
+# "2 X 3.49", "2 @ 3.49", "2x RM3.49", "0.532 KG X 12.90", and OCR's stray dot: "3.@ 0.95"
 _QTY = re.compile(
-    rf"(?P<qty>\d+(?:[.,]\d{{1,3}})?)\s*(?P<unit>KG|G|PCS|PC|EA|UNIT)?\s*[X@*]\s*(?:RM\s*)?(?P<unit_price>{MONEY})",
+    rf"(?P<qty>\d+(?:[.,]\d{{1,3}})?)[.,]?\s*(?P<unit>KG|G|PCS|PC|EA|UNIT)?\s*[X@*]\s*(?:RM\s*)?(?P<unit_price>{MONEY})",
     re.IGNORECASE,
 )
 _BARCODE = re.compile(r"\b\d{8,14}\b")
@@ -124,11 +124,58 @@ def _is_skip(text: str) -> bool:
     return bool(_SKIP_RE.search(text))
 
 
+# Barcodes where OCR read a few digits as look-alike letters: "O9555216592517", "Q4902430353229"
+_NOISY_BARCODE = re.compile(r"(?<![A-Za-z0-9])(?=(?:[^\s]*\d){7})[0-9OQDIlSB]{8,14}(?![A-Za-z0-9])")
+# a digit squeezed between letters is almost always a misread letter: L0TUSS, FE8REZE, M1LO
+_DIGIT_AS_LETTER = {"0": "O", "8": "B", "1": "I", "5": "S"}
+_DIGIT_IN_WORD = re.compile(r"(?<=[A-Za-z])[0815](?=[A-Za-z])")
+
+# Thermal-printer fonts draw a narrow "W" that OCR reads as U / V / Y / VV ("BAUANG", "CENDAYAN").
+# Words containing W that turn up on Malaysian grocery receipts; a token that becomes one of these
+# by swapping a single U/V/Y/VV for W is corrected. Unknown words (brands) are left alone.
+_W_WORDS = {
+    "BAWANG", "CENDAWAN", "SAWI", "WANGI", "TEOW", "WAJIK", "WAP",
+    "SWEET", "WATER", "WHITE", "WHOLE", "WHEAT", "WINGS", "WING", "BROWN", "FLOWER", "POWDER", "SNOW",
+    "WASH", "WIPES", "WIPE", "WAFER", "WAFERS", "KIWI", "WALLS", "WONDER", "WOOL", "WAX", "WRAP",
+    "STRAWBERRY", "STRAWB", "SWISS", "WORCESTER", "WATERMELON", "WEDGES", "WHIP", "WHIPPING",
+    "WALNUT", "CASHEW", "SANDWICH", "NEW", "TWIN", "TWIST", "WINE", "WARM", "SWEETCORN", "SOW",
+    "DOWNY", "SOFTWASH", "WAREHOUSE", "WEIGHT", "WGT", "WT", "SWAN", "SWALLOW", "WARNA", "WONTON",
+    "WOK", "WORLD", "WOW", "WIN", "WEDANG", "WAJAN",
+}
+_KNOWN = _W_WORDS | {"UBI", "KENTANG", "MERAH", "PUTIH", "PISANG", "CAVENDISH", "LOTUSS", "AYAM", "DAGING",
+                    "TELUR", "SUSU", "ROTI", "BERAS", "GULA", "GARAM", "MINYAK", "SAYUR", "BUAH", "IKAN",
+                    "KUEY", "KUAY", "YOGURT", "JUICE", "VANILLA", "VINEGAR", "UHT"}
+
+
+def _fix_w(token: str) -> str:
+    up = token.upper()
+    if len(up) < 3 or up in _KNOWN or not up.isalpha():
+        return token
+    candidates = set()
+    for i, ch in enumerate(up):
+        if ch in "UVY":
+            candidates.add(up[:i] + "W" + up[i + 1:])
+        if up[i:i + 2] == "VV":
+            candidates.add(up[:i] + "W" + up[i + 2:])
+    hits = candidates & _W_WORDS
+    if len(hits) != 1:
+        return token
+    fixed = hits.pop()
+    return fixed if token.isupper() else fixed.capitalize()
+
+
 def _clean_name(name: str) -> str:
     name = _BARCODE.sub(" ", name)
+    name = _NOISY_BARCODE.sub(" ", name)
     name = re.sub(r"^\s*\d{1,3}\s+(?=[A-Za-z])", "", name)  # leading line number
+    name = _DIGIT_IN_WORD.sub(lambda m: _DIGIT_AS_LETTER[m.group(0)], name)
+    name = re.sub(r"[A-Za-z]+", lambda m: _fix_w(m.group(0)), name)
     name = re.sub(r"\s+", " ", name).strip(" -:.*")
     return name
+
+
+# name used for a priced line whose item name OCR couldn't read
+UNREADABLE = "UNREADABLE ITEM"
 
 
 @dataclass
@@ -234,6 +281,10 @@ def parse_rows(rows: List[str]) -> ParsedReceipt:
                 elif out.lines and out.lines[-1].unit_price is None and not tail_price:
                     out.lines[-1].quantity = qty
                     out.lines[-1].unit_price = unit_price
+                elif tail_price:
+                    # complete qty line whose item name wasn't readable (OCR missed that row):
+                    # keep it so the money isn't lost; the name is filled in later or by the user
+                    out.lines.append(ReceiptLine(UNREADABLE, qty, unit_price, total))
                 else:
                     pending_qty = (qty, unit_price)
                 continue
@@ -259,7 +310,9 @@ def parse_rows(rows: List[str]) -> ParsedReceipt:
                 price = -abs(price)
             qty, unit_price = 1.0, None
             if pending_qty and not is_discount:
-                qty, unit_price = pending_qty
+                # only if the numbers agree (3 x 0.95 = 2.85); otherwise it belonged to something else
+                if abs(round(pending_qty[0] * pending_qty[1], 2) - price) < 0.011:
+                    qty, unit_price = pending_qty
                 pending_qty = None
             out.lines.append(ReceiptLine(name, qty, unit_price, price, is_discount))
             continue

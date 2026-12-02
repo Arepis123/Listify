@@ -3,7 +3,7 @@
 import { redirect } from "next/navigation";
 import { revalidatePath } from "next/cache";
 import { createClient } from "@/lib/supabase/server";
-import { requireHousehold } from "@/lib/household";
+import { requireHousehold, setActiveHousehold } from "@/lib/household";
 
 export type FormState = { error?: string; ok?: string } | undefined;
 
@@ -11,22 +11,97 @@ export type FormState = { error?: string; ok?: string } | undefined;
 
 export async function createHousehold(_: FormState, form: FormData): Promise<FormState> {
   const supabase = await createClient();
-  const { error } = await supabase.rpc("create_household", {
+  const { data: hid, error } = await supabase.rpc("create_household", {
     p_name: String(form.get("name") ?? "").trim() || "Home",
     p_display_name: String(form.get("display_name") ?? "").trim(),
   });
   if (error) return { error: error.message };
+  await setActiveHousehold(hid as string);
   redirect("/");
 }
 
 export async function joinHousehold(_: FormState, form: FormData): Promise<FormState> {
   const supabase = await createClient();
-  const { error } = await supabase.rpc("join_household", {
+  const { data: hid, error } = await supabase.rpc("join_household", {
     p_code: String(form.get("code") ?? ""),
     p_display_name: String(form.get("display_name") ?? "").trim(),
   });
   if (error) return { error: error.message };
+  await setActiveHousehold(hid as string);
   redirect("/");
+}
+
+// ---------- multiple households ----------
+
+/** Settings → "Join another household": keeps the current one, switches to the new one. */
+export async function joinAnotherHousehold(_: FormState, form: FormData): Promise<FormState> {
+  const { supabase, household, displayName } = await requireHousehold();
+  const code = String(form.get("code") ?? "").trim();
+  if (!code) return { error: "Enter the invite code" };
+  const { data: hid, error } = await supabase.rpc("join_household", {
+    p_code: code,
+    p_display_name: displayName, // same name as in the current household; editable after
+  });
+  if (error) return { error: error.message === "Invalid invite code" ? "That code doesn't match any household" : error.message };
+  if (hid === household.id) return { error: `You're already in ${household.name}` };
+  // already a member of that one too? joining is a no-op, so this just switches to it
+  await setActiveHousehold(hid as string);
+  revalidatePath("/", "layout");
+  redirect("/");
+}
+
+/** Settings → tap another household to show it on this device. */
+export async function switchHousehold(householdId: string) {
+  const { households } = await requireHousehold();
+  if (!households.some((h) => h.id === householdId)) throw new Error("Not a member of that household");
+  await setActiveHousehold(householdId);
+  revalidatePath("/", "layout");
+  redirect("/");
+}
+
+/** Settings → Leave household. The last member leaving deletes the household and its data. */
+export async function leaveHousehold(householdId: string): Promise<FormState> {
+  const { supabase, households } = await requireHousehold();
+  if (!households.some((h) => h.id === householdId)) return { error: "You're not in that household" };
+
+  const { count } = await supabase
+    .from("household_members")
+    .select("*", { count: "exact", head: true })
+    .eq("household_id", householdId);
+  if (count === 1) {
+    // last one out: delete receipt photos while we still have access (rows go by cascade)
+    const { data: files } = await supabase.storage.from("receipts").list(householdId, { limit: 1000 });
+    if (files?.length) {
+      await supabase.storage.from("receipts").remove(files.map((f) => `${householdId}/${f.name}`));
+    }
+  }
+
+  const { error } = await supabase.rpc("leave_household", { p_household: householdId });
+  if (error) return { error: error.message };
+
+  // show another household on this device (or onboarding if none are left)
+  const next = households.find((h) => h.id !== householdId);
+  if (next) await setActiveHousehold(next.id);
+  revalidatePath("/", "layout");
+  redirect("/");
+}
+
+/** Settings → Members: owner removes someone from the active household. */
+export async function removeMember(memberUserId: string): Promise<FormState> {
+  const { supabase, household } = await requireHousehold();
+  const { error } = await supabase.rpc("remove_member", { p_household: household.id, p_user: memberUserId });
+  if (error) return { error: error.message };
+  revalidatePath("/settings");
+  return { ok: "Removed" };
+}
+
+/** Settings → Members: owner hands ownership to another member (and becomes a member). */
+export async function makeOwner(memberUserId: string): Promise<FormState> {
+  const { supabase, household } = await requireHousehold();
+  const { error } = await supabase.rpc("transfer_ownership", { p_household: household.id, p_user: memberUserId });
+  if (error) return { error: error.message };
+  revalidatePath("/settings");
+  return { ok: "Ownership transferred" };
 }
 
 export async function signOut() {

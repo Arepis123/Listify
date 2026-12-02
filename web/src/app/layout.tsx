@@ -1,13 +1,13 @@
 import type { Metadata, Viewport } from "next";
 import { Geist } from "next/font/google";
 import { cookies } from "next/headers";
-import { parseTheme, THEME_COOKIE, THEMES } from "@/lib/theme";
+import { BAR_COLORS, parseTheme, THEME_COOKIE } from "@/lib/theme";
+import { Toaster } from "@/components/ui/sonner";
 import "./globals.css";
 
-const geist = Geist({ variable: "--font-geist-sans", subsets: ["latin"] });
+const geist = Geist({ variable: "--font-sans", subsets: ["latin"] });
 
-const LIGHT_BAR = "#ffffff";
-const DARK_BAR = "#1a201b";
+const { light: LIGHT_BAR, dark: DARK_BAR } = BAR_COLORS;
 
 export const metadata: Metadata = {
   title: "Listify",
@@ -35,11 +35,13 @@ export async function generateViewport(): Promise<Viewport> {
 
 export default async function RootLayout({ children }: Readonly<{ children: React.ReactNode }>) {
   const pref = parseTheme((await cookies()).get(THEME_COOKIE)?.value);
-  // no data-theme = follow the phone's light/dark setting (daisyUI prefersdark)
-  const dataTheme = pref === "system" ? undefined : THEMES[pref];
+  // "system" follows the phone via prefers-color-scheme (see globals.css)
   return (
-    <html lang="en" data-theme={dataTheme}>
-      <body className={`${geist.variable} min-h-dvh bg-base-200 text-base-content antialiased`}>{children}</body>
+    <html lang="en" data-theme={pref} className={geist.variable}>
+      <body className="min-h-dvh bg-background text-foreground antialiased">
+        {children}
+        <Toaster theme={pref} position="top-center" />
+      </body>
     </html>
   );
 }

@@ -14,8 +14,8 @@ export default async function OnboardingPage() {
 
   return (
     <main className="mx-auto max-w-sm px-4 py-12">
-      <h1 className="text-2xl font-semibold">Set up your household</h1>
-      <p className="text-base-content/60 mt-1 mb-6 text-sm">
+      <h1 className="text-2xl font-semibold tracking-tight">Set up your household</h1>
+      <p className="text-muted-foreground mt-1 mb-6 text-sm">
         Everyone in a household shares the same lists, receipts and price history.
       </p>
       <OnboardingForms />

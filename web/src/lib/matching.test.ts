@@ -19,6 +19,12 @@ const lines = [
   { raw_name: "KITKAT 4F", is_discount: false },
 ];
 const aliases = new Map([[receiptKey("GARDENIA ORIGINAL 400G"), "Bread"]]);
+// no alias: brand dictionary + glued OCR words
+const r2 = matchLines({
+  lines: [{ raw_name: "GARDENIA ORIGINAL 400G", is_discount: false }, { raw_name: "TELURGRED A 30S", is_discount: false }],
+  items, aliases: new Map(),
+});
+assert.deepEqual(r2.map((x) => x.matched_item_id), ["bread", "eggs"], JSON.stringify(r2));
 
 const r = matchLines({ lines, items, aliases });
 const got = r.map((x) => x.matched_item_id);

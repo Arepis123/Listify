@@ -1,14 +1,14 @@
 import { NextResponse } from "next/server";
 import { createClient } from "@/lib/supabase/server";
-import { ocrConfig } from "@/lib/ocr";
-import { matchLines } from "@/lib/matching";
-import type { OcrResult, Receipt } from "@/lib/types";
+import { imageUrlForOcr, ocrCallbackUrl, ocrConfig } from "@/lib/ocr";
+import { markFailed } from "@/lib/receipt-ocr";
+import type { Receipt } from "@/lib/types";
 
 export const dynamic = "force-dynamic";
-// Vercel Hobby allows up to 60s without extra config; the client wakes the OCR server first.
+// Only hands the photo to the OCR service; reading happens in the background (see /api/ocr/result).
 export const maxDuration = 60;
 
-export async function POST(_req: Request, ctx: RouteContext<"/api/receipts/[id]/scan">) {
+export async function POST(req: Request, ctx: RouteContext<"/api/receipts/[id]/scan">) {
   const { id } = await ctx.params;
   const supabase = await createClient();
   const { data: auth } = await supabase.auth.getClaims();
@@ -20,74 +20,50 @@ export async function POST(_req: Request, ctx: RouteContext<"/api/receipts/[id]/
   if (!receipt.storage_path) return NextResponse.json({ error: "no image uploaded" }, { status: 400 });
   if (receipt.status === "confirmed") return NextResponse.json({ error: "already confirmed" }, { status: 409 });
 
-  await supabase.from("receipts").update({ status: "processing", error: null }).eq("id", id);
-
-  const fail = async (message: string, status = 502) => {
-    await supabase.from("receipts").update({ status: "failed", error: message }).eq("id", id);
-    return NextResponse.json({ error: message }, { status });
-  };
-
+  // long-lived link: on a free server the receipt may wait in a queue for a while
   const { data: signed, error: signErr } = await supabase.storage
     .from("receipts")
-    .createSignedUrl(receipt.storage_path, 120);
-  if (signErr || !signed) return fail(`Could not read image: ${signErr?.message}`);
-
-  let ocr: OcrResult;
-  try {
-    const { url, key } = ocrConfig();
-    const res = await fetch(`${url}/scan`, {
-      method: "POST",
-      headers: { "content-type": "application/json", authorization: `Bearer ${key}` },
-      body: JSON.stringify({ image_url: signed.signedUrl }),
-      signal: AbortSignal.timeout(50_000),
-      cache: "no-store",
-    });
-    if (!res.ok) return fail(`OCR service error (${res.status}): ${(await res.text()).slice(0, 200)}`);
-    ocr = (await res.json()) as OcrResult;
-  } catch (e) {
-    return fail(e instanceof Error && e.name === "TimeoutError"
-      ? "The OCR server took too long. It may still be waking up — try again."
-      : `Could not reach OCR server: ${e instanceof Error ? e.message : e}`);
+    .createSignedUrl(receipt.storage_path, 3 * 60 * 60);
+  if (signErr || !signed) {
+    const r = await markFailed(supabase, id, `Could not read image: ${signErr?.message}`);
+    return NextResponse.json(r, { status: 502 });
   }
 
-  if (!ocr.lines?.length) return fail("No items found on this receipt. Try a clearer, flatter photo.", 422);
-
-  const [{ data: items }, { data: aliasRows }] = await Promise.all([
-    receipt.list_id
-      ? supabase.from("list_items").select("id, name").eq("list_id", receipt.list_id)
-      : Promise.resolve({ data: [] as { id: string; name: string }[] }),
-    supabase.from("item_aliases").select("receipt_key, item_name").eq("household_id", receipt.household_id),
-  ]);
-  const aliases = new Map((aliasRows ?? []).map((a) => [a.receipt_key as string, a.item_name as string]));
-  const matches = matchLines({ lines: ocr.lines, items: items ?? [], aliases });
-
-  // re-scan replaces previous lines
-  await supabase.from("receipt_lines").delete().eq("receipt_id", id);
-  const { error: insErr } = await supabase.from("receipt_lines").insert(
-    ocr.lines.map((l, i) => ({
-      receipt_id: id,
-      household_id: receipt.household_id,
-      position: i,
-      raw_name: l.raw_name,
-      quantity: l.quantity,
-      unit_price: l.unit_price,
-      line_total: l.line_total,
-      is_discount: l.is_discount,
-      ...matches[i],
-    })),
-  );
-  if (insErr) return fail(`Could not save lines: ${insErr.message}`, 500);
-
-  await supabase
-    .from("receipts")
-    .update({
-      status: "review",
-      store_name: ocr.store_name,
-      purchased_at: ocr.purchased_at,
-      total: ocr.total,
-      raw_text: ocr.raw_text,
-    })
-    .eq("id", id);
-
-  return NextResponse.json({ ok: true, lines: ocr.lines.length });
+  // identifies this attempt: a result from an older, superseded photo is ignored
+  const queuedAt = new Date().toISOString();
+  // marked before handing over: a fast reader can send its result back almost immediately
+  await supabase.from("receipts").update({ status: "processing", error: null, ocr_queued_at: queuedAt }).eq("id", id);
+  // if handing over fails, the photo stays uploaded and can simply be sent again
+  const notQueued = () => supabase.from("receipts").update({ status: "uploaded", ocr_queued_at: null }).eq("id", id);
+  try {
+    const { url, key } = ocrConfig();
+    // a sleeping free server is woken by this request and answers once it's up (~1 min)
+    const res = await fetch(`${url}/jobs`, {
+      method: "POST",
+      headers: { "content-type": "application/json", authorization: `Bearer ${key}` },
+      body: JSON.stringify({
+        receipt_id: id,
+        image_url: imageUrlForOcr(signed.signedUrl),
+        callback_url: `${ocrCallbackUrl(req.url)}?attempt=${encodeURIComponent(queuedAt)}`,
+      }),
+      signal: AbortSignal.timeout(55_000),
+      cache: "no-store",
+    });
+    if (!res.ok) {
+      const r = await markFailed(supabase, id, `OCR service error (${res.status}): ${(await res.text()).slice(0, 200)}`);
+      return NextResponse.json(r, { status: 502 });
+    }
+    const { ahead } = (await res.json()) as { ahead?: number };
+    return NextResponse.json({ ok: true, queued: true, ahead: ahead ?? 0 }, { status: 202 });
+  } catch (e) {
+    // not marked failed: the photo is safe, the user (or the next visit) can simply retry
+    await notQueued();
+    const waking = e instanceof Error && e.name === "TimeoutError";
+    return NextResponse.json({
+      error: waking
+        ? "The receipt reader is still waking up. Try again in a minute."
+        : `Could not reach the receipt reader: ${e instanceof Error ? e.message : e}`,
+      waking,
+    }, { status: 503 });
+  }
 }

@@ -91,6 +91,47 @@ def test_total_savings_not_total_and_incl_sst_wins():
     assert r.total == 10.50
 
 
+
+def test_lotus_thermal_font_misreads():
+    # rows as OCR reads a Lotus's receipt: misread barcodes, 0/8 inside words, W read as U/Y
+    rows = [
+        "LOTUSS STORES (MALAYSIA) SDN BHD",
+        "O9555216592517 L0TUSS SCE 8.99",
+        "04902430353229 FE8REZE AM 9.90",
+        "02125600000774 BAUANG MER 0.77",
+        "O9555749500010 L0TUSS CENDAYAN ENOK",
+        "3.@ 0.95 2.85",  # OCR adds a stray dot after the quantity
+        "TOTAL 22.51",
+    ]
+    r = parse_rows(rows)
+    assert [(l.raw_name, l.quantity, l.line_total) for l in r.lines] == [
+        ("LOTUSS SCE", 1.0, 8.99),
+        ("FEBREZE AM", 1.0, 9.90),
+        ("BAWANG MER", 1.0, 0.77),
+        ("LOTUSS CENDAWAN ENOK", 3.0, 2.85),
+    ], r.lines
+    assert r.lines[-1].unit_price == 0.95
+
+
+
+def test_qty_line_without_name_is_kept_and_not_glued_to_next_item():
+    rows = ["MC- BABY T 1.10", "3 @ 0.95 2.85", "CHINA CEND 1.99", "TOTAL 5.94"]
+    r = parse_rows(rows)
+    assert [(l.raw_name, l.quantity, l.unit_price, l.line_total) for l in r.lines] == [
+        ("MC- BABY T", 1.0, None, 1.10),
+        ("UNREADABLE ITEM", 3.0, 0.95, 2.85),
+        ("CHINA CEND", 1.0, None, 1.99),
+    ], r.lines
+
+def test_name_fixes_leave_real_words_alone():
+    from receipt_parser import _clean_name
+    for keep in ["MILO 1KG", "GARDENIA 400G", "TELUR GRED A 30S", "DYNAMO 2.7KG", "KUEY TEOW",
+                 "YOGURT", "JUICE", "100PLUS", "A4 PAPER", "UBI KENTANG"]:
+        assert _clean_name(keep) == keep, keep
+    assert _clean_name("BERAS UANGI 5KG") == "BERAS WANGI 5KG"
+    assert _clean_name("SAVI") == "SAWI"
+
+
 if __name__ == "__main__":
     for name, fn in list(globals().items()):
         if name.startswith("test_"):

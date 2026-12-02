@@ -1,12 +1,24 @@
 "use client";
 
 import Link from "next/link";
-import { useEffect, useMemo, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import { useRouter } from "next/navigation";
 import { createClient } from "@/lib/supabase/client";
 import { compressReceipt } from "@/lib/image";
 import { money, qty as fmtQty, shortDate } from "@/lib/format";
 import type { List, ListItem, Receipt, ReceiptLine } from "@/lib/types";
+import { AlertTriangle, Camera, CheckCircle2, ChevronLeft, Hourglass, ImageIcon, Loader2, RefreshCw } from "lucide-react";
+import { toast } from "sonner";
+import type { RealtimePostgresChangesPayload } from "@supabase/supabase-js";
+import { Alert, AlertDescription } from "@/components/ui/alert";
+import { Badge } from "@/components/ui/badge";
+import { Button, buttonVariants } from "@/components/ui/button";
+import { Card, CardContent } from "@/components/ui/card";
+import { Checkbox } from "@/components/ui/checkbox";
+import { Input } from "@/components/ui/input";
+import { Label } from "@/components/ui/label";
+import { NativeSelect, NativeSelectOption } from "@/components/ui/native-select";
+import { cn } from "@/lib/utils";
 
 interface Props {
   list: List;
@@ -17,18 +29,22 @@ interface Props {
   keepImages: boolean;
 }
 
-type Phase = "idle" | "compressing" | "uploading" | "waking" | "reading";
+type Phase = "idle" | "compressing" | "uploading" | "waking" | "sending";
 const PHASE_TEXT: Record<Phase, string> = {
   idle: "",
   compressing: "Preparing photo…",
   uploading: "Uploading…",
-  waking: "Waking up the receipt reader (can take ~1 min after a quiet day)…",
-  reading: "Reading items and prices…",
+  waking: "Waking up the receipt reader (can take a minute or two after a quiet spell)…",
+  sending: "Handing the receipt over…",
 };
+
+/** Matches OCR_STUCK_AFTER_MS on the server: after this, offer to send the photo again. */
+const STUCK_AFTER_MS = 30 * 60 * 1000;
 
 async function wakeOcr(onTick: (s: number) => void): Promise<boolean> {
   const started = Date.now();
-  while (Date.now() - started < 180_000) {
+  // free server: a cold start can take a couple of minutes
+  while (Date.now() - started < 300_000) {
     try {
       const r = await fetch("/api/ocr/wake", { cache: "no-store" });
       if (r.ok && (await r.json()).ready) return true;
@@ -39,6 +55,10 @@ async function wakeOcr(onTick: (s: number) => void): Promise<boolean> {
   return false;
 }
 
+function minutesSince(iso: string | null, now: number): number {
+  return iso ? Math.max(0, Math.floor((now - new Date(iso).getTime()) / 60000)) : 0;
+}
+
 export function ReceiptFlow({ list, items, initialReceipt, initialLines, imageUrl, keepImages }: Props) {
   const supabase = createClient();
   const router = useRouter();
@@ -47,12 +67,14 @@ export function ReceiptFlow({ list, items, initialReceipt, initialLines, imageUr
   const [waited, setWaited] = useState(0);
   const [error, setError] = useState<string | null>(initialReceipt?.status === "failed" ? initialReceipt.error : null);
   const [preview, setPreview] = useState<string | null>(null);
+  const [now, setNow] = useState(() => Date.now());
 
   // server data is the source of truth after router.refresh()
   const [prevInitial, setPrevInitial] = useState(initialReceipt);
   if (prevInitial !== initialReceipt) {
     setPrevInitial(initialReceipt);
     setReceipt(initialReceipt);
+    if (initialReceipt?.status === "failed") setError(initialReceipt.error);
   }
 
   // start waking the OCR server as soon as the screen opens
@@ -60,25 +82,71 @@ export function ReceiptFlow({ list, items, initialReceipt, initialLines, imageUr
     if (!initialReceipt || initialReceipt.status !== "confirmed") fetch("/api/ocr/wake").catch(() => {});
   }, [initialReceipt]);
 
-  async function scan(receiptId: string) {
+  // the result arrives in the background: listen for this receipt changing
+  const receiptId = receipt?.id;
+  useEffect(() => {
+    if (!receiptId) return;
+    const channel = supabase
+      .channel(`receipt:${receiptId}`)
+      .on("postgres_changes", { event: "UPDATE", schema: "public", table: "receipts", filter: `id=eq.${receiptId}` },
+        (payload: RealtimePostgresChangesPayload<Receipt>) => {
+          const next = payload.new as Receipt;
+          setReceipt((cur) => {
+            if (cur?.status === "processing" && next.status === "review") toast.success("Receipt read — ready to review");
+            if (cur?.status === "processing" && next.status === "failed") toast.error("Couldn't read the receipt");
+            return next;
+          });
+          if (next.status === "failed") setError(next.error);
+          if (next.status === "review" || next.status === "failed") router.refresh();
+        })
+      .subscribe();
+    return () => { supabase.removeChannel(channel); };
+  }, [receiptId, supabase, router]);
+
+  // tick the "waiting for N min" counter while a receipt is being read
+  const processing = receipt?.status === "processing";
+  useEffect(() => {
+    if (!processing) return;
+    const t = setInterval(() => setNow(Date.now()), 30_000);
+    return () => clearInterval(t);
+  }, [processing]);
+
+  async function scan(id: string) {
+    setError(null);
     setPhase("waking");
     setWaited(0);
     if (!(await wakeOcr(setWaited))) {
       setPhase("idle");
-      setError("The receipt reader didn't wake up. Check the Hugging Face Space is running, then try again.");
+      setError("The receipt reader didn't wake up. Check the OCR service on Render is running, then try again.");
       return;
     }
-    setPhase("reading");
-    const res = await fetch(`/api/receipts/${receiptId}/scan`, { method: "POST" });
-    const body = await res.json().catch(() => ({}));
+    setPhase("sending");
+    let res: Response | null = null;
+    let body: { error?: string; waking?: boolean } = {};
+    for (let attempt = 0; attempt < 3; attempt++) {
+      res = await fetch(`/api/receipts/${id}/scan`, { method: "POST" });
+      body = await res.json().catch(() => ({}));
+      if (res.ok || !body.waking) break; // only a still-waking server is worth retrying
+    }
     setPhase("idle");
-    if (!res.ok) {
-      setError(body.error ?? "Scan failed");
-      setReceipt((r) => (r ? { ...r, status: "failed" } : r));
+    if (!res?.ok) {
+      setError(body.error ?? "Couldn't send the receipt to the reader");
       return;
     }
+    const queuedAt = new Date().toISOString();
+    setNow(Date.now());
+    setReceipt((r) => (r ? { ...r, status: "processing", error: null, ocr_queued_at: queuedAt } : r));
     router.refresh();
   }
+
+  // photo uploaded earlier but never handed over (app closed while waking up): pick it up again
+  const resumed = useRef(false);
+  useEffect(() => {
+    if (resumed.current || !initialReceipt || initialReceipt.status !== "uploaded" || !initialReceipt.storage_path) return;
+    resumed.current = true;
+    scan(initialReceipt.id);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [initialReceipt]);
 
   async function onFile(file: File) {
     setError(null);
@@ -105,12 +173,13 @@ export function ReceiptFlow({ list, items, initialReceipt, initialLines, imageUr
       if (upErr) throw upErr;
       const { data: updated, error: updErr } = await supabase
         .from("receipts")
-        .update({ storage_path: path, status: "uploaded", error: null })
+        .update({ storage_path: path, status: "uploaded", error: null, ocr_queued_at: null })
         .eq("id", r.id)
         .select("*")
         .single();
       if (updErr) throw updErr;
       setReceipt(updated as Receipt);
+      resumed.current = true;
       await scan(r.id);
     } catch (e) {
       setPhase("idle");
@@ -120,40 +189,72 @@ export function ReceiptFlow({ list, items, initialReceipt, initialLines, imageUr
 
   const busy = phase !== "idle";
   const showReview = !busy && receipt && (receipt.status === "review" || receipt.status === "confirmed") && initialLines.length > 0;
+  const waitedMin = minutesSince(receipt?.ocr_queued_at ?? null, now);
+  const stuck = processing && receipt?.ocr_queued_at != null && now - new Date(receipt.ocr_queued_at).getTime() > STUCK_AFTER_MS;
 
   return (
     <main className="px-4 pt-4">
-      <header className="mb-4 flex items-center gap-2">
-        <Link href={`/lists/${list.id}`} className="btn btn-ghost btn-circle btn-sm shrink-0" aria-label="Back">
-          <svg viewBox="0 0 24 24" className="h-5 w-5" fill="none" stroke="currentColor" strokeWidth={2}><path d="M15 18l-6-6 6-6" /></svg>
+      <header className="mb-4 flex items-start gap-1">
+        <Link href={`/lists/${list.id}`} aria-label="Back" className={cn(buttonVariants({ variant: "ghost", size: "icon" }), "-ml-2 shrink-0")}>
+          <ChevronLeft className="size-5" />
         </Link>
-        <div className="min-w-0">
-          <h1 className="truncate text-xl font-semibold">Receipt</h1>
-          <p className="text-base-content/60 truncate text-sm">{list.title}</p>
+        <div className="min-w-0 pt-1">
+          <h1 className="truncate text-xl font-semibold tracking-tight">Receipt</h1>
+          <p className="text-muted-foreground truncate text-sm">{list.title}</p>
         </div>
       </header>
 
       {busy && (
-        <div className="rounded-box border border-base-300 bg-base-100 flex flex-col items-center gap-4 p-8 text-center">
-          {preview && (
-            // eslint-disable-next-line @next/next/no-img-element
-            <img src={preview} alt="" className="max-h-48 rounded-lg object-contain opacity-60" />
-          )}
-          <span className="loading loading-spinner loading-lg text-primary" />
-          <p className="text-sm">{PHASE_TEXT[phase]}{phase === "waking" && waited > 0 ? ` ${waited}s` : ""}</p>
-        </div>
+        <Card>
+          <CardContent className="flex flex-col items-center gap-4 py-6 text-center">
+            {preview && (
+              // eslint-disable-next-line @next/next/no-img-element
+              <img src={preview} alt="" className="max-h-48 rounded-lg object-contain opacity-60" />
+            )}
+            <Loader2 className="text-muted-foreground size-8 animate-spin" />
+            <p className="text-sm">{PHASE_TEXT[phase]}{phase === "waking" && waited > 0 ? ` ${waited}s` : ""}</p>
+            {phase === "waking" && (
+              <p className="text-muted-foreground text-xs">Keep this page open until reading starts — then you can leave.</p>
+            )}
+          </CardContent>
+        </Card>
       )}
 
-      {!busy && error && (
-        <div role="alert" className="alert alert-warning alert-soft mb-4 flex-col items-start text-sm">
-          <p>{error}</p>
-          {receipt?.storage_path && (
-            <button className="btn btn-sm mt-3" onClick={() => { setError(null); scan(receipt.id); }}>Try again</button>
-          )}
-        </div>
+      {!busy && processing && (
+        <Card>
+          <CardContent className="flex flex-col items-center gap-3 py-6 text-center">
+            {stuck ? <AlertTriangle className="text-muted-foreground size-8" /> : <Hourglass className="text-muted-foreground size-8 animate-pulse" />}
+            <div>
+              <p className="font-medium">{stuck ? "This is taking unusually long" : "Reading your receipt in the background"}</p>
+              <p className="text-muted-foreground mt-1 text-sm">
+                {stuck
+                  ? "The reader may have restarted and lost it. Send the same photo again — nothing is lost."
+                  : "The free server is slow, so this can take several minutes. You can leave this page or close the app — the receipt will be ready to review here."}
+              </p>
+              {waitedMin > 0 && <p className="text-muted-foreground mt-2 text-xs">Waiting {waitedMin} min</p>}
+            </div>
+            {stuck && receipt && (
+              <Button variant="outline" onClick={() => scan(receipt.id)}><RefreshCw /> Send again</Button>
+            )}
+          </CardContent>
+        </Card>
       )}
 
-      {!busy && !showReview && (
+      {!busy && !processing && error && (
+        <Alert variant="destructive" className="mb-4">
+          <AlertTriangle />
+          <AlertDescription>
+            <p>{error}</p>
+            {receipt?.storage_path && (
+              <Button size="sm" variant="outline" className="mt-3 text-foreground" onClick={() => scan(receipt.id)}>
+                <RefreshCw /> Try again
+              </Button>
+            )}
+          </AlertDescription>
+        </Alert>
+      )}
+
+      {!busy && !processing && !showReview && (
         <Uploader onFile={onFile} hasImage={Boolean(receipt?.storage_path)} />
       )}
 
@@ -173,26 +274,37 @@ export function ReceiptFlow({ list, items, initialReceipt, initialLines, imageUr
   );
 }
 
+/** A file input styled as a shadcn button (label so iOS opens camera/library) */
+function FileButton({ children, onFile, capture, variant = "default", size = "lg" }: {
+  children: React.ReactNode; onFile: (f: File) => void; capture?: boolean;
+  variant?: "default" | "outline"; size?: "default" | "lg";
+}) {
+  return (
+    <label className={cn(buttonVariants({ variant, size }), "w-full cursor-pointer")}>
+      {children}
+      <input type="file" accept="image/*" capture={capture ? "environment" : undefined} className="sr-only"
+        onChange={(e) => e.target.files?.[0] && onFile(e.target.files[0])} />
+    </label>
+  );
+}
+
 function Uploader({ onFile, hasImage }: { onFile: (f: File) => void; hasImage: boolean }) {
   return (
-    <div className="rounded-box border border-base-300 bg-base-100 p-6 text-center">
-      <p className="mb-1 font-medium">{hasImage ? "Upload a clearer photo" : "Scan your receipt"}</p>
-      <p className="text-base-content/60 mb-5 text-sm">
-        Lay it flat in good light and fit the whole receipt in the photo. Items and prices are detected automatically.
-      </p>
-      <div className="grid gap-2">
-        <label className="btn btn-primary btn-lg">
-          Take photo
-          <input type="file" accept="image/*" capture="environment" className="hidden"
-            onChange={(e) => e.target.files?.[0] && onFile(e.target.files[0])} />
-        </label>
-        <label className="btn btn-lg">
-          Choose from gallery
-          <input type="file" accept="image/*" className="hidden"
-            onChange={(e) => e.target.files?.[0] && onFile(e.target.files[0])} />
-        </label>
-      </div>
-    </div>
+    <Card>
+      <CardContent className="text-center">
+        <div className="bg-muted mx-auto mb-3 flex size-12 items-center justify-center rounded-full">
+          <Camera className="size-5" />
+        </div>
+        <p className="mb-1 font-medium">{hasImage ? "Upload a clearer photo" : "Scan your receipt"}</p>
+        <p className="text-muted-foreground mb-5 text-sm">
+          Lay it flat in good light and fit the whole receipt in the photo. Items and prices are detected automatically.
+        </p>
+        <div className="grid gap-2">
+          <FileButton onFile={onFile} capture><Camera /> Take photo</FileButton>
+          <FileButton onFile={onFile} variant="outline"><ImageIcon /> Choose from library</FileButton>
+        </div>
+      </CardContent>
+    </Card>
   );
 }
 
@@ -259,49 +371,53 @@ function ReviewEditor({ receipt, initialLines, items, imageUrl, keepImages, onRe
 
   return (
     <div className="space-y-4">
-      <div className="rounded-box border border-base-300 bg-base-100 grid grid-cols-2 gap-3 p-4">
-        <div className="col-span-2">
-          <label className="block mb-1 text-sm font-medium text-base-content/70">Store</label>
-          <input className="input w-full" value={store} disabled={!editing} onChange={(e) => setStore(e.target.value)} />
-        </div>
-        <div>
-          <label className="block mb-1 text-sm font-medium text-base-content/70">Date</label>
-          <input type="date" className="input w-full" value={date} disabled={!editing} onChange={(e) => setDate(e.target.value)} />
-        </div>
-        <div>
-          <label className="block mb-1 text-sm font-medium text-base-content/70">Receipt total (RM)</label>
-          <input inputMode="decimal" className="input w-full tabular-nums" value={total} disabled={!editing}
-            onChange={(e) => setTotal(e.target.value)} />
-        </div>
-      </div>
+      <Card>
+        <CardContent className="grid grid-cols-2 gap-3">
+          <div className="col-span-2 space-y-2">
+            <Label htmlFor="store">Store</Label>
+            <Input id="store" value={store} disabled={!editing} onChange={(e) => setStore(e.target.value)} />
+          </div>
+          <div className="space-y-2">
+            <Label htmlFor="date">Date</Label>
+            <Input id="date" type="date" value={date} disabled={!editing} onChange={(e) => setDate(e.target.value)} />
+          </div>
+          <div className="space-y-2">
+            <Label htmlFor="total">Total (RM)</Label>
+            <Input id="total" inputMode="decimal" className="tabular-nums" value={total} disabled={!editing}
+              onChange={(e) => setTotal(e.target.value)} />
+          </div>
+        </CardContent>
+      </Card>
 
-      <div role="status" className={`alert alert-soft text-sm ${mismatch ? "alert-warning" : "alert-success"}`}>
-        <span>Items add up to <b className="tabular-nums">{money(sum)}</b>
-        {totalNum != null && (mismatch
-          ? <> but the receipt says <b className="tabular-nums">{money(totalNum)}</b>. Check for missed or misread lines.</>
-          : <> — matches the receipt total.</>)}
-        </span>
-      </div>
+      <Alert role="status" className={cn(mismatch && "border-amber-500/40 bg-amber-500/5 text-amber-900 dark:text-amber-200")}>
+        {mismatch ? <AlertTriangle /> : <CheckCircle2 />}
+        <AlertDescription className={cn(mismatch && "text-inherit")}>
+          <span>Items add up to <b className="tabular-nums">{money(sum)}</b>
+          {totalNum != null && (mismatch
+            ? <> but the receipt says <b className="tabular-nums">{money(totalNum)}</b>. Check for missed or misread lines.</>
+            : <> — matches the receipt total.</>)}
+          </span>
+        </AlertDescription>
+      </Alert>
 
-      <ul className="rounded-box border border-base-300 bg-base-100 divide-y divide-base-300 overflow-hidden">
+      <ul className="overflow-hidden rounded-xl border bg-card divide-y">
         {lines.map((l) => (
-          <li key={l.id} className={`space-y-2 p-3 ${l.excluded ? "opacity-45" : ""}`}>
+          <li key={l.id} className={cn("space-y-2 p-3 transition-opacity", l.excluded && "opacity-50")}>
             <div className="flex items-center gap-2">
-              <span className="text-base-content/60 min-w-0 flex-1 truncate font-mono text-xs">{l.raw_name}</span>
               {editing && (
-                <button className="btn btn-ghost btn-xs" onClick={() => update(l.id, { excluded: !l.excluded })}>
-                  {l.excluded ? "Include" : "Exclude"}
-                </button>
+                <Checkbox checked={!l.excluded} onCheckedChange={() => update(l.id, { excluded: !l.excluded })}
+                  aria-label={`Include ${l.raw_name}`} />
               )}
+              <span className="text-muted-foreground min-w-0 flex-1 truncate font-mono text-xs">{l.raw_name}</span>
             </div>
             {l.is_discount ? (
               <div className="flex items-center justify-between text-sm">
-                <span className="badge badge-success badge-soft badge-sm">Discount</span>
-                <span className="text-primary tabular-nums">{money(l.line_total)}</span>
+                <Badge variant="secondary">Discount</Badge>
+                <span className="tabular-nums text-emerald-600 dark:text-emerald-400">{money(l.line_total)}</span>
               </div>
             ) : editing ? (
               <div className="grid grid-cols-[1fr_auto] gap-2">
-                <select className="select select-sm w-full"
+                <NativeSelect className="w-full min-w-0" aria-label={`Match for ${l.raw_name}`}
                   value={l.matched_item_id ?? NEW_ITEM}
                   onChange={(e) => {
                     const v = e.target.value;
@@ -310,75 +426,76 @@ function ReviewEditor({ receipt, initialLines, items, imageUrl, keepImages, onRe
                       ? { matched_item_id: null, match_score: null }
                       : { matched_item_id: v, item_name: item?.name ?? l.item_name, match_score: 1 });
                   }}>
-                  <option value={NEW_ITEM}>➕ Not on list — add as new</option>
-                  {items.map((i) => <option key={i.id} value={i.id}>{i.name}</option>)}
-                </select>
-                <input inputMode="decimal" className="input input-sm w-24 text-right tabular-nums"
+                  <NativeSelectOption value={NEW_ITEM}>+ Not on list — add as new</NativeSelectOption>
+                  {items.map((i) => <NativeSelectOption key={i.id} value={i.id}>{i.name}</NativeSelectOption>)}
+                </NativeSelect>
+                <Input inputMode="decimal" className="w-24 text-right tabular-nums" aria-label="Price"
                   value={String(l.line_total)} onChange={(e) => update(l.id, { line_total: e.target.value as unknown as number })} />
                 {!l.matched_item_id && (
-                  <input className="input input-sm col-span-2 w-full" placeholder="Item name"
+                  <Input className="col-span-2" placeholder="Item name" aria-label="Item name"
                     value={l.item_name ?? ""} onChange={(e) => update(l.id, { item_name: e.target.value })} />
                 )}
                 {Number(l.quantity) !== 1 && (
-                  <p className="text-base-content/60 col-span-2 text-xs">
+                  <p className="text-muted-foreground col-span-2 text-xs">
                     {fmtQty(l.quantity)} × {money(l.unit_price)}
                   </p>
                 )}
               </div>
             ) : (
               <div className="flex items-center justify-between text-sm">
-                <span>{l.item_name}{Number(l.quantity) !== 1 && <span className="text-base-content/60"> ×{fmtQty(l.quantity)}</span>}</span>
+                <span>{l.item_name}{Number(l.quantity) !== 1 && <span className="text-muted-foreground"> ×{fmtQty(l.quantity)}</span>}</span>
                 <span className="tabular-nums">{money(l.line_total)}</span>
               </div>
             )}
             {editing && !l.is_discount && l.matched_item_id && l.match_score != null && l.match_score < 0.7 && (
-              <span className="badge badge-warning badge-soft badge-sm">Unsure match — please check</span>
+              <Badge variant="outline" className="border-amber-500/50 text-amber-700 dark:text-amber-400">
+                Unsure match — please check
+              </Badge>
             )}
           </li>
         ))}
       </ul>
 
       {editing && notOnReceipt.length > 0 && (
-        <p className="text-base-content/60 text-sm">
+        <p className="text-muted-foreground text-sm">
           Not found on receipt: {notOnReceipt.map((i) => i.name).join(", ")}
         </p>
       )}
 
       {imageUrl && (
         <div>
-          <button className="text-base-content/60 text-sm underline" onClick={() => setShowImage((s) => !s)}>
+          <Button variant="link" className="text-muted-foreground h-auto px-0" onClick={() => setShowImage((s) => !s)}>
             {showImage ? "Hide photo" : "Show receipt photo"}
-          </button>
+          </Button>
           {showImage && (
             // eslint-disable-next-line @next/next/no-img-element
-            <img src={imageUrl} alt="Receipt" className="mt-2 w-full rounded-xl border border-base-300" />
+            <img src={imageUrl} alt="Receipt" className="mt-2 w-full rounded-xl border" />
           )}
         </div>
       )}
 
-      {err && <p className="text-error text-sm">{err}</p>}
+      {err && <p className="text-destructive text-sm">{err}</p>}
 
       <div className="sticky bottom-[calc(4.5rem+env(safe-area-inset-bottom))] space-y-2 pb-2">
         {editing ? (
           <>
-            <button className="btn btn-primary btn-lg btn-block shadow-lg" disabled={saving} onClick={confirmReceipt}>
+            <Button size="lg" className="w-full shadow-lg" disabled={saving} onClick={confirmReceipt}>
+              {saving && <Loader2 className="animate-spin" />}
               {saving ? "Saving…" : "Confirm & save prices"}
-            </button>
+            </Button>
             {!confirmed && (
               <div className="grid grid-cols-2 gap-2">
-                <button className="btn" onClick={onRescan} disabled={!receipt.storage_path}>Scan again</button>
-                <label className="btn cursor-pointer">
-                  New photo
-                  <input type="file" accept="image/*" className="hidden"
-                    onChange={(e) => e.target.files?.[0] && onReplace(e.target.files[0])} />
-                </label>
+                <Button variant="outline" className="bg-background" onClick={onRescan} disabled={!receipt.storage_path}>
+                  <RefreshCw /> Scan again
+                </Button>
+                <FileButton onFile={onReplace} variant="outline" size="default"><Camera /> New photo</FileButton>
               </div>
             )}
           </>
         ) : (
           <div className="flex items-center justify-between gap-2">
-            <p className="text-base-content/60 text-sm">Saved {shortDate(receipt.confirmed_at)}</p>
-            <button className="btn" onClick={() => setEditing(true)}>Edit</button>
+            <p className="text-muted-foreground text-sm">Saved {shortDate(receipt.confirmed_at)}</p>
+            <Button variant="outline" onClick={() => setEditing(true)}>Edit</Button>
           </div>
         )}
       </div>

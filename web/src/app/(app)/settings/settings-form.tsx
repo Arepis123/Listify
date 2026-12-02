@@ -1,6 +1,11 @@
 "use client";
 
 import { useActionState } from "react";
+import { Button } from "@/components/ui/button";
+import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
+import { Input } from "@/components/ui/input";
+import { Label } from "@/components/ui/label";
+import { Switch } from "@/components/ui/switch";
 import { updateSettings } from "../../actions";
 
 export function SettingsForm({ householdName, displayName, keepImages, storedImages }: {
@@ -11,30 +16,37 @@ export function SettingsForm({ householdName, displayName, keepImages, storedIma
   const usedMb = Math.round(storedImages * 0.25);
 
   return (
-    <form action={action} className="rounded-box border border-base-300 bg-base-100 space-y-4 p-4">
-      <div>
-        <label className="block mb-1 text-sm font-medium text-base-content/70" htmlFor="display_name">Your name</label>
-        <input id="display_name" name="display_name" defaultValue={displayName} className="input w-full" />
-      </div>
-      <div>
-        <label className="block mb-1 text-sm font-medium text-base-content/70" htmlFor="household_name">Household name</label>
-        <input id="household_name" name="household_name" defaultValue={householdName} className="input w-full" />
-      </div>
-      <label className="flex items-start gap-3">
-        <input type="checkbox" name="keep_receipt_images" defaultChecked={keepImages} className="toggle toggle-primary mt-0.5 shrink-0" />
-        <span className="text-sm">
-          <span className="block font-medium">Keep receipt photos</span>
-          <span className="text-base-content/60">
-            When off, the photo is deleted after you confirm a receipt; items and prices are kept.
-            {storedImages > 0 && ` ${storedImages} stored (~${usedMb} MB of 1 GB).`}
-          </span>
-        </span>
-      </label>
-      <div className="flex items-center gap-3">
-        <button className="btn btn-primary" disabled={pending}>Save</button>
-        {state?.ok && <span className="text-primary text-sm">{state.ok}</span>}
-        {state?.error && <span className="text-error text-sm">{state.error}</span>}
-      </div>
-    </form>
+    <Card>
+      <CardHeader>
+        <CardTitle>Household</CardTitle>
+      </CardHeader>
+      <CardContent>
+        <form action={action} className="space-y-4">
+          <div className="space-y-2">
+            <Label htmlFor="display_name">Your name</Label>
+            <Input id="display_name" name="display_name" defaultValue={displayName} />
+          </div>
+          <div className="space-y-2">
+            <Label htmlFor="household_name">Household name</Label>
+            <Input id="household_name" name="household_name" defaultValue={householdName} />
+          </div>
+          <div className="flex items-start justify-between gap-4">
+            <Label htmlFor="keep_receipt_images" className="block font-normal">
+              <span className="block font-medium">Keep receipt photos</span>
+              <span className="text-muted-foreground mt-1 block text-sm leading-snug">
+                When off, the photo is deleted after you confirm a receipt; items and prices are kept.
+                {storedImages > 0 && ` ${storedImages} stored (~${usedMb} MB of 1 GB).`}
+              </span>
+            </Label>
+            <Switch id="keep_receipt_images" name="keep_receipt_images" defaultChecked={keepImages} className="mt-0.5" />
+          </div>
+          <div className="flex items-center gap-3">
+            <Button disabled={pending}>Save</Button>
+            {state?.ok && <span className="text-muted-foreground text-sm">{state.ok}</span>}
+            {state?.error && <span className="text-destructive text-sm">{state.error}</span>}
+          </div>
+        </form>
+      </CardContent>
+    </Card>
   );
 }

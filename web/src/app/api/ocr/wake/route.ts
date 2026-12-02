@@ -5,7 +5,7 @@ import { ocrConfig } from "@/lib/ocr";
 export const dynamic = "force-dynamic";
 
 /**
- * Free Hugging Face Spaces sleep when idle. The receipt screen polls this
+ * Free hosting (Render) sleeps when idle. The receipt screen polls this
  * until the OCR container answers, so the actual scan never hits a cold start.
  */
 export async function GET() {

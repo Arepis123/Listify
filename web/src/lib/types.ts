@@ -25,6 +25,15 @@ export interface List {
   completed_at: string | null;
 }
 
+export interface Category {
+  id: string;
+  household_id: string;
+  name: string;
+  /** built-in key for keyword auto-guessing; null for user-made categories */
+  slug: string | null;
+  position: number;
+}
+
 export interface ListItem {
   id: string;
   list_id: string;
@@ -33,6 +42,8 @@ export interface ListItem {
   quantity: number;
   unit: string | null;
   note: string | null;
+  /** household category (aisle); null = uncategorised */
+  category_id: string | null;
   checked: boolean;
   checked_by: string | null;
   checked_at: string | null;
@@ -52,6 +63,8 @@ export interface Receipt {
   purchased_at: string | null;
   total: number | null;
   error: string | null;
+  /** when the photo was handed to the (slow, background) OCR service */
+  ocr_queued_at: string | null;
   created_at: string;
   confirmed_at: string | null;
 }

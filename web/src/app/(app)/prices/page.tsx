@@ -1,5 +1,9 @@
+import { ChevronDown, Search, Tag } from "lucide-react";
 import { requireHousehold } from "@/lib/household";
 import { money, shortDate } from "@/lib/format";
+import { Input } from "@/components/ui/input";
+import { Collapsible, CollapsibleContent, CollapsibleTrigger } from "@/components/ui/collapsible";
+import { Empty, EmptyDescription, EmptyHeader, EmptyMedia, EmptyTitle } from "@/components/ui/empty";
 
 interface Row {
   id: string;
@@ -55,46 +59,53 @@ export default async function PricesPage(props: PageProps<"/prices">) {
 
   return (
     <main className="px-4 pt-6">
-      <h1 className="mb-4 text-2xl font-semibold">Price history</h1>
-      <form className="mb-5">
-        <label className="input w-full">
-          <svg viewBox="0 0 24 24" className="size-5 opacity-50" fill="none" stroke="currentColor" strokeWidth={2}><circle cx="11" cy="11" r="7" /><path d="M20 20l-3.5-3.5" /></svg>
-          <input name="q" defaultValue={query} placeholder="Search item, e.g. milk" type="search" className="grow" />
-        </label>
+      <h1 className="mb-4 text-2xl font-semibold tracking-tight">Price history</h1>
+      <form className="relative mb-5">
+        <Search className="text-muted-foreground pointer-events-none absolute top-1/2 left-3 size-4 -translate-y-1/2" />
+        <Input name="q" defaultValue={query} placeholder="Search item, e.g. milk" type="search" className="pl-9" />
       </form>
 
       {summaries.length === 0 ? (
-        <div className="rounded-box border border-base-300 bg-base-100 text-base-content/60 p-6 text-center text-sm">
-          {query ? `No purchases matching "${query}".` : "Prices appear here once you confirm your first receipt."}
-        </div>
+        <Empty className="border border-dashed">
+          <EmptyHeader>
+            <EmptyMedia variant="icon"><Tag /></EmptyMedia>
+            <EmptyTitle>{query ? "No matches" : "No prices yet"}</EmptyTitle>
+            <EmptyDescription>
+              {query ? `Nothing bought matching “${query}”.` : "Prices appear here once you confirm your first receipt."}
+            </EmptyDescription>
+          </EmptyHeader>
+        </Empty>
       ) : (
-        <ul className="space-y-2">
+        <ul className="overflow-hidden rounded-xl border bg-card divide-y">
           {summaries.map((s) => (
             <li key={s.name}>
-              <details className="collapse collapse-arrow rounded-box border border-base-300 bg-base-100">
-                <summary className="collapse-title flex items-center gap-3 pr-10">
+              <Collapsible className="group/price">
+                <CollapsibleTrigger className="flex w-full items-center gap-3 px-4 py-3 text-left active:bg-muted">
                   <div className="min-w-0 flex-1">
                     <p className="truncate font-medium">{s.name}</p>
-                    <p className="text-base-content/60 text-sm">
+                    <p className="text-muted-foreground text-sm">
                       {s.count}× bought{s.count > 1 && s.min !== s.max ? ` · ${money(s.min)}–${money(s.max)}` : ""}
                     </p>
                   </div>
                   <div className="text-right">
                     <p className="font-semibold tabular-nums">{money(s.last.unit_price ?? s.last.line_total)}</p>
-                    <p className="text-base-content/60 text-xs">{shortDate(s.last.purchased_at)}</p>
+                    <p className="text-muted-foreground text-xs">{shortDate(s.last.purchased_at)}</p>
                   </div>
-                </summary>
-                <ul className="collapse-content border-t border-base-300 pt-2 text-sm">
-                  {s.history.map((h) => (
-                    <li key={h.id} className="flex justify-between gap-3 py-1.5">
-                      <span className="text-base-content/60 truncate">
-                        {shortDate(h.purchased_at)}{h.store_name ? ` · ${h.store_name}` : ""}
-                      </span>
-                      <span className="tabular-nums">{money(h.unit_price ?? h.line_total)}</span>
-                    </li>
-                  ))}
-                </ul>
-              </details>
+                  <ChevronDown className="text-muted-foreground size-4 shrink-0 transition-transform group-data-[state=open]/price:rotate-180" />
+                </CollapsibleTrigger>
+                <CollapsibleContent>
+                  <ul className="bg-muted/40 border-t px-4 py-1 text-sm">
+                    {s.history.map((h) => (
+                      <li key={h.id} className="flex justify-between gap-3 py-1.5">
+                        <span className="text-muted-foreground truncate">
+                          {shortDate(h.purchased_at)}{h.store_name ? ` · ${h.store_name}` : ""}
+                        </span>
+                        <span className="tabular-nums">{money(h.unit_price ?? h.line_total)}</span>
+                      </li>
+                    ))}
+                  </ul>
+                </CollapsibleContent>
+              </Collapsible>
             </li>
           ))}
         </ul>

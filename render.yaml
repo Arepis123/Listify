@@ -1,0 +1,29 @@
+# Render Blueprint: the receipt OCR service on Render's free plan.
+# Render dashboard → New → Blueprint → pick this repo. You'll be asked for OCR_API_KEY.
+services:
+  - type: web
+    name: listify-ocr
+    runtime: docker
+    plan: free
+    region: singapore
+    rootDir: ocr-service
+    dockerfilePath: ./Dockerfile
+    healthCheckPath: /health
+    autoDeploy: true
+    buildFilter:
+      paths:
+        - ocr-service/**
+    envVars:
+      # same long random string as OCR_API_KEY in Vercel (see web/.env.production.local)
+      - key: OCR_API_KEY
+        sync: false
+      # the free plan gets ~0.1 CPU: one thread is ~7x faster than the default
+      - key: OCR_THREADS
+        value: "1"
+      # fill in once you have them (only these hosts will be accepted):
+      #   ALLOWED_IMAGE_HOST    = <project-ref>.supabase.co
+      #   ALLOWED_CALLBACK_HOST = <your-app>.vercel.app
+      - key: ALLOWED_IMAGE_HOST
+        sync: false
+      - key: ALLOWED_CALLBACK_HOST
+        sync: false

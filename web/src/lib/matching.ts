@@ -54,6 +54,30 @@ const SYNONYMS: Record<string, string[]> = {
   chocolate: ["choc", "coklat"],
   coklat: ["chocolate", "choc"],
 };
+// Common Malaysian brands -> what they are, so "GARDENIA 400G" finds "Bread"
+const BRANDS: Record<string, string[]> = {
+  gardenia: ["bread", "roti"],
+  massimo: ["bread", "roti"],
+  high5: ["bread", "roti"],
+  dutch: ["milk", "susu"],
+  farmfresh: ["milk", "susu"],
+  goodday: ["milk", "susu"],
+  milo: ["chocolate", "coklat"],
+  maggi: ["noodle", "noodles", "mee"],
+  mamee: ["noodle", "noodles", "mee"],
+  adabi: ["curry", "kari"],
+  knife: ["oil", "minyak"],
+  buruh: ["oil", "minyak"],
+  dynamo: ["detergent", "pencuci"],
+  breeze: ["detergent", "pencuci"],
+  dettol: ["soap", "sabun"],
+  colgate: ["toothpaste"],
+  darlie: ["toothpaste"],
+  cutie: ["tissue", "tisu"],
+  premier: ["tissue", "tisu"],
+};
+for (const [k, vs] of Object.entries(BRANDS)) (SYNONYMS[k] ??= []).push(...vs);
+
 // make the dictionary symmetric
 for (const [k, vs] of Object.entries(SYNONYMS)) {
   for (const v of vs) {
@@ -98,9 +122,8 @@ function dice(a: string, b: string): number {
   return (2 * hit) / (A.length + bigrams(b).length);
 }
 
-function tokenSim(a: string, b: string): number {
+function baseSim(a: string, b: string): number {
   if (a === b) return 1;
-  if (SYNONYMS[a]?.includes(b)) return 0.95;
   const [short, long] = a.length <= b.length ? [a, b] : [b, a];
   if (short.length >= 3 && long.startsWith(short)) return 0.9;
   if (short.length >= 2 && short[0] === long[0]) {
@@ -109,6 +132,16 @@ function tokenSim(a: string, b: string): number {
     if (sk === short || (short.length >= 3 && sk.startsWith(short))) return 0.85;
   }
   return dice(a, b) * 0.8;
+}
+
+/** Similarity of two words, also trying translations / brand meanings of each. */
+function tokenSim(a: string, b: string): number {
+  let best = baseSim(a, b);
+  if (best === 1) return 1;
+  // OCR often glues words ("TELURGRED"), so prefix rules apply to synonyms too
+  for (const s of SYNONYMS[a] ?? []) best = Math.max(best, 0.95 * baseSim(s, b));
+  for (const s of SYNONYMS[b] ?? []) best = Math.max(best, 0.95 * baseSim(a, s));
+  return best;
 }
 
 function coverage(from: string[], to: string[]): number {

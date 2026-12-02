@@ -39,3 +39,6 @@ yarn-error.log*
 # typescript
 *.tsbuildinfo
 next-env.d.ts
+
+# personal sample receipts used for OCR testing — never commit (may contain other people's details)
+/public/Sample Receipt*
