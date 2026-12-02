@@ -13,13 +13,17 @@ import { TopographyBackground } from "@/components/backgrounds/topography";
 import { ThemePicker } from "@/components/theme-picker";
 import type { ThemePref } from "@/lib/theme";
 
-export function LoginForm({ theme }: { theme: ThemePref }) {
+export function LoginForm({ theme, notice }: { theme: ThemePref; notice?: "confirmed" | "error" }) {
   const router = useRouter();
   const [mode, setMode] = useState<"signin" | "signup">("signin");
   const [email, setEmail] = useState("");
   const [password, setPassword] = useState("");
   const [busy, setBusy] = useState(false);
-  const [msg, setMsg] = useState<{ kind: "error" | "info"; text: string } | null>(null);
+  const [msg, setMsg] = useState<{ kind: "error" | "info"; text: string } | null>(
+    notice === "confirmed" ? { kind: "info", text: "Your email is confirmed. Sign in to continue." }
+    : notice === "error" ? { kind: "error", text: "That confirmation link has expired or was already used. Try signing in, or sign up again." }
+    : null,
+  );
 
   async function submit(e: React.FormEvent) {
     e.preventDefault();
@@ -29,7 +33,12 @@ export function LoginForm({ theme }: { theme: ThemePref }) {
     const { data, error } =
       mode === "signin"
         ? await supabase.auth.signInWithPassword({ email, password })
-        : await supabase.auth.signUp({ email, password });
+        : await supabase.auth.signUp({
+            email,
+            password,
+            // the confirmation link brings people back to *this* app (not the project's default Site URL)
+            options: { emailRedirectTo: `${window.location.origin}/auth/confirm` },
+          });
     setBusy(false);
     if (error) return setMsg({ kind: "error", text: error.message });
     if (mode === "signup" && !data.session) {
