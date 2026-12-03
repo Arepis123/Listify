@@ -1,5 +1,5 @@
 import { PageSkeleton } from "@/components/page-skeleton";
 
 export default function Loading() {
-  return <PageSkeleton title="Settings" hero rows={3} />;
+  return <PageSkeleton title="Settings" rows={6} />;
 }

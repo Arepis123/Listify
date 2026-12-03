@@ -3,10 +3,12 @@ import { requireHousehold } from "@/lib/household";
 import type { List, ListItem, Receipt, ReceiptLine } from "@/lib/types";
 import { ReceiptFlow } from "./receipt-flow";
 import { itemKey } from "@/lib/item-names";
+import { loadKnownNames } from "@/lib/known-names";
 
 export default async function ReceiptPage(props: PageProps<"/lists/[id]/receipt">) {
   const { id } = await props.params;
   const { supabase, household } = await requireHousehold();
+  const knownNames = loadKnownNames(supabase, household.id); // alongside the queries below
 
   const [{ data: list }, { data: receipts }, { data: items }, { data: weighed }] = await Promise.all([
     supabase.from("lists").select("*").eq("id", id).maybeSingle(),
@@ -38,6 +40,7 @@ export default async function ReceiptPage(props: PageProps<"/lists/[id]/receipt"
       imageUrl={imageUrl}
       keepImages={household.keep_receipt_images}
       weighedNames={[...new Set((weighed ?? []).map((w) => itemKey(w.item_name as string)))]}
+      known={await knownNames}
     />
   );
 }

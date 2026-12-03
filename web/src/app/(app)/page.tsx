@@ -1,37 +1,38 @@
-import { ShoppingBasket } from "lucide-react";
+import { Search, ShoppingBasket } from "lucide-react";
 import { requireHousehold } from "@/lib/household";
-import { Button } from "@/components/ui/button";
-import { Input } from "@/components/ui/input";
 import { Empty, EmptyDescription, EmptyHeader, EmptyMedia, EmptyTitle } from "@/components/ui/empty";
-import { createList } from "../actions";
 import { activeLists, pastTrips } from "@/lib/lists";
 import { ListRow } from "./list-row";
 import { PastTrips } from "./past-trips";
-import { HouseholdSwitcher } from "./household-switcher";
+import { ListsHeader } from "./lists-header";
 
-export default async function HomePage() {
+export default async function HomePage(props: PageProps<"/">) {
+  const { q } = (await props.searchParams) as { q?: string };
+  const search = (q ?? "").trim().slice(0, 100);
   const { supabase, household, households } = await requireHousehold();
   // active lists in full; past trips in batches of 50 (more load while scrolling)
-  const [active, past] = await Promise.all([activeLists(supabase, household.id), pastTrips(supabase, household.id)]);
+  const [active, past] = await Promise.all([activeLists(supabase, household.id, search), pastTrips(supabase, household.id, null, search)]);
 
   return (
     <main className="px-4 pt-6">
-      <header className="mb-5">
-        <HouseholdSwitcher households={households} activeId={household.id} />
-        <h1 className="text-2xl font-semibold tracking-tight">Shopping lists</h1>
-      </header>
+      <ListsHeader households={households} activeId={household.id} search={search} />
 
-      <form action={createList} className="mb-6 flex gap-2">
-        <Input name="title" placeholder="New list, e.g. Weekly groceries" />
-        <Button className="shrink-0">Create</Button>
-      </form>
+      {search && active.length === 0 && past.lists.length === 0 && (
+        <Empty className="border border-dashed">
+          <EmptyHeader>
+            <EmptyMedia variant="icon"><Search /></EmptyMedia>
+            <EmptyTitle>No lists match “{search}”</EmptyTitle>
+            <EmptyDescription>Search looks at list names only.</EmptyDescription>
+          </EmptyHeader>
+        </Empty>
+      )}
 
-      {active.length === 0 && past.lists.length === 0 && (
+      {!search && active.length === 0 && past.lists.length === 0 && (
         <Empty className="border border-dashed">
           <EmptyHeader>
             <EmptyMedia variant="icon"><ShoppingBasket /></EmptyMedia>
             <EmptyTitle>No lists yet</EmptyTitle>
-            <EmptyDescription>Create one above and start adding what you need.</EmptyDescription>
+            <EmptyDescription>Tap + to start a list, or to scan a receipt from a trip without one.</EmptyDescription>
           </EmptyHeader>
         </Empty>
       )}
@@ -44,8 +45,8 @@ export default async function HomePage() {
 
       {past.lists.length > 0 && (
         // keyed so switching household (or a refreshed page) starts from the new first batch
-        <PastTrips key={`${household.id}:${past.lists[0].id}:${past.lists.length}`}
-          initial={past.lists} initialNext={past.next} />
+        <PastTrips key={`${household.id}:${search}:${past.lists[0].id}:${past.lists.length}`}
+          initial={past.lists} initialNext={past.next} search={search} />
       )}
     </main>
   );

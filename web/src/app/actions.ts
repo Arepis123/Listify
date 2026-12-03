@@ -6,10 +6,24 @@ import { createClient } from "@/lib/supabase/server";
 import { requireHousehold, setActiveHousehold } from "@/lib/household";
 import { defaultListBase, uniqueListName } from "@/lib/list-name";
 import { pastTrips } from "@/lib/lists";
+import type { Category, List } from "@/lib/types";
+import { itemKey } from "@/lib/item-names";
+import { guessCategoryFor } from "@/lib/categories";
 
 export type FormState = { error?: string; ok?: string } | undefined;
 
 // ---------- onboarding ----------
+
+/** Where the welcome tour may continue to (never an outside address). */
+const TOUR_NEXT = new Set(["/", "/onboarding", "/settings"]);
+
+/** Welcome tour: Skip / Get started. Remembered on the account, so other devices skip it too. */
+export async function finishTour(form: FormData) {
+  const supabase = await createClient();
+  await supabase.auth.updateUser({ data: { tour_seen: true } });
+  const next = String(form.get("next") ?? "/");
+  redirect(TOUR_NEXT.has(next) ? next : "/");
+}
 
 export async function createHousehold(_: FormState, form: FormData): Promise<FormState> {
   const supabase = await createClient();
@@ -124,36 +138,26 @@ export async function signOut() {
 
 // ---------- lists ----------
 
-export async function createList(form: FormData) {
+/**
+ * Lists page → + → New list: "Groceries 3 Dec 26" (or "… - 2" when this household already has
+ * one by that name), renamable from its menu. Returns the new list's id for the page to open;
+ * no redirect() here, since that's delivered as a thrown error the caller would take for a failure.
+ */
+export async function createList(title = ""): Promise<{ id: string } | { error: string }> {
   const { supabase, household } = await requireHousehold();
-  let title = String(form.get("title") ?? "").trim();
-  if (!title) {
-    // "Groceries 3 Dec 26", or "… - 2" if this household already has a list by that name
+  let name = title.trim().slice(0, 120);
+  if (!name) {
     const base = defaultListBase();
     const { data: same } = await supabase.from("lists").select("title")
       .eq("household_id", household.id).ilike("title", `${base}%`);
-    title = uniqueListName(base, (same ?? []).map((l) => l.title as string));
+    name = uniqueListName(base, (same ?? []).map((l) => l.title as string));
   }
-  const { data, error } = await supabase
-    .from("lists")
-    .insert({ household_id: household.id, title })
-    .select("id")
-    .single();
-  if (error) throw new Error(error.message);
-
-  // optionally copy unpurchased items from another list
-  const from = String(form.get("copy_from") ?? "");
-  if (from) {
-    const { data: prev } = await supabase
-      .from("list_items")
-      .select("name, quantity, unit, note, position")
-      .eq("list_id", from)
-      .eq("checked", false);
-    if (prev?.length) {
-      await supabase.from("list_items").insert(prev.map((p) => ({ ...p, list_id: data.id })));
-    }
-  }
-  redirect(`/lists/${data.id}`);
+  const { data, error } = await supabase.from("lists")
+    .insert({ household_id: household.id, title: name })
+    .select("id").single();
+  if (error) return { error: error.message };
+  revalidatePath("/");
+  return { id: data.id as string };
 }
 
 /**
@@ -194,10 +198,62 @@ export async function duplicateList(listId: string): Promise<{ id: string } | { 
   return { id: data.id };
 }
 
-/** Lists page: the next batch of past trips while scrolling (see lib/lists.ts). */
-export async function loadPastTrips(after: string) {
+/**
+ * "Scan a receipt" without a list (an unplanned trip): the trip is created when its photo is
+ * picked, named like any unnamed list. Confirming the receipt fills it with what was bought and
+ * moves it to Past trips.
+ */
+export async function startTripFromReceipt(): Promise<{ list: List } | { error: string }> {
   const { supabase, household } = await requireHousehold();
-  return pastTrips(supabase, household.id, after);
+  const base = defaultListBase();
+  const { data: same } = await supabase.from("lists").select("title")
+    .eq("household_id", household.id).ilike("title", `${base}%`);
+  const title = uniqueListName(base, (same ?? []).map((l) => l.title as string));
+  const { data, error } = await supabase.from("lists")
+    .insert({ household_id: household.id, title, status: "shopping" })
+    .select("*").single();
+  if (error) return { error: error.message };
+  revalidatePath("/");
+  return { list: data as List };
+}
+
+/**
+ * After confirming a receipt: give the items it added to the list (lines that weren't on it) a
+ * category: the one this household last gave that item ("Apples" -> Fruit & Veg), else the
+ * keyword guess used when adding items. Items already on the list keep whatever they had.
+ */
+export async function categoriseReceiptItems(receiptId: string, lineIds: string[]): Promise<void> {
+  if (!lineIds.length) return;
+  const { supabase, household } = await requireHousehold();
+  const { data: lines } = await supabase.from("receipt_lines").select("matched_item_id")
+    .eq("receipt_id", receiptId).in("id", lineIds.slice(0, 500));
+  const ids = (lines ?? []).map((l) => l.matched_item_id as string | null).filter((id): id is string => !!id);
+  if (!ids.length) return;
+  const [{ data: items }, { data: categories }, { data: history }] = await Promise.all([
+    supabase.from("list_items").select("id, name").in("id", ids).is("category_id", null),
+    supabase.from("categories").select("*").eq("household_id", household.id),
+    supabase.from("list_items").select("name, category_id").eq("household_id", household.id)
+      .not("category_id", "is", null).order("created_at", { ascending: false }).limit(1000),
+  ]);
+  if (!items?.length) return;
+  const known = new Map<string, string>();
+  for (const h of history ?? []) {
+    const k = itemKey(h.name as string);
+    if (!known.has(k)) known.set(k, h.category_id as string);
+  }
+  const byCategory = new Map<string, string[]>();
+  for (const it of items) {
+    const cat = known.get(itemKey(it.name as string)) ?? guessCategoryFor(it.name as string, (categories ?? []) as Category[])?.id;
+    if (cat) byCategory.set(cat, [...(byCategory.get(cat) ?? []), it.id as string]);
+  }
+  await Promise.all([...byCategory].map(([category_id, itemIds]) =>
+    supabase.from("list_items").update({ category_id }).in("id", itemIds)));
+}
+
+/** Lists page: the next batch of past trips while scrolling (see lib/lists.ts). */
+export async function loadPastTrips(after: string, search = "") {
+  const { supabase, household } = await requireHousehold();
+  return pastTrips(supabase, household.id, after, search);
 }
 
 export async function deleteList(listId: string) {
@@ -210,23 +266,31 @@ export async function deleteList(listId: string) {
 
 // ---------- settings ----------
 
-export async function updateSettings(_: FormState, form: FormData): Promise<FormState> {
-  const { supabase, household, userId } = await requireHousehold();
-  const name = String(form.get("household_name") ?? "").trim();
-  const displayName = String(form.get("display_name") ?? "").trim();
+/** Settings → Household: its name (not for a personal space) and whether receipt photos are kept. */
+export async function updateHousehold(_: FormState, form: FormData): Promise<FormState> {
+  const { supabase, household, personal } = await requireHousehold();
+  const name = String(form.get("household_name") ?? "").trim().slice(0, 80);
   const keep = form.get("keep_receipt_images") === "on";
-
-  const { error: e1 } = await supabase
+  const { error } = await supabase
     .from("households")
-    .update({ name: name || household.name, keep_receipt_images: keep })
+    .update({ name: personal ? household.name : name || household.name, keep_receipt_images: keep })
     .eq("id", household.id);
-  if (e1) return { error: e1.message };
-  const { error: e2 } = await supabase
+  if (error) return { error: error.message };
+  revalidatePath("/", "layout");
+  return { ok: "Saved" };
+}
+
+/** Settings → Account: the name others in this household see (ticks, receipts). */
+export async function updateDisplayName(_: FormState, form: FormData): Promise<FormState> {
+  const { supabase, household, userId } = await requireHousehold();
+  const displayName = String(form.get("display_name") ?? "").trim().slice(0, 60);
+  if (!displayName) return { error: "Enter your name" };
+  const { error } = await supabase
     .from("household_members")
     .update({ display_name: displayName })
     .eq("household_id", household.id)
     .eq("user_id", userId);
-  if (e2) return { error: e2.message };
+  if (error) return { error: error.message };
   revalidatePath("/", "layout");
   return { ok: "Saved" };
 }

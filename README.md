@@ -22,12 +22,16 @@ supabase/     Postgres schema, RLS, storage   → Supabase (free)
 6. You review, fix anything, and confirm. Prices land on the list, in Price history and in
    Spending (per month, by category and store).
 
+**First time?** New accounts see a short tour (`/welcome`): four swipeable steps with example
+data (nothing is saved), before setting up a household. It's remembered on the account
+(`tour_seen` in the user's metadata) and can be replayed from Settings → How Listify works.
+
 **Personal space.** Besides shared households, each person can open a private space (the
-switcher above "Shopping lists", or Settings → Households). It's a household only they are in and
+switcher above "Shopping lists", or Settings → Switch or join). It's a household only they are in and
 nobody can join, so its lists, receipts, spending and prices stay private.
 
 **Notifications.** Reading a receipt takes minutes on the free server, so each phone can turn on
-"Receipt ready" in Settings (or tap "Notify me" while a receipt is being read). Everyone in the
+"Receipt notifications" in Settings (or tap "Notify me" while a receipt is being read). Everyone in the
 household is notified when a receipt is ready to review or couldn't be read. Web Push: free, no
 extra service. On iPhone it only works in the Home Screen app (iOS 16.4+), not in a Safari tab,
 and only in production builds (the service worker isn't registered by `next dev`).

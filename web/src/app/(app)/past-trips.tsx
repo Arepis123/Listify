@@ -11,7 +11,11 @@ import { ListRow } from "./list-row";
  * Past trips, 50 at a time. The next batch starts loading while you're still ~10 trips from the
  * bottom, so with a normal scroll it's there before you reach the end.
  */
-export function PastTrips({ initial, initialNext }: { initial: ListSummary[]; initialNext: string | null }) {
+export function PastTrips({ initial, initialNext, search = "" }: {
+  initial: ListSummary[]; initialNext: string | null;
+  /** title search the trips are filtered by (more batches load with the same search) */
+  search?: string;
+}) {
   const [lists, setLists] = useState(initial);
   const [next, setNext] = useState(initialNext);
   const [loading, setLoading] = useState(false);
@@ -25,7 +29,7 @@ export function PastTrips({ initial, initialNext }: { initial: ListSummary[]; in
     setLoading(true);
     setFailed(false);
     try {
-      const page = await loadPastTrips(next);
+      const page = await loadPastTrips(next, search);
       setLists((cur) => {
         const seen = new Set(cur.map((l) => l.id));
         return [...cur, ...page.lists.filter((l) => !seen.has(l.id))];

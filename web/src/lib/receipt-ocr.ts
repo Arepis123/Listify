@@ -2,6 +2,7 @@ import "server-only";
 import type { SupabaseClient } from "@supabase/supabase-js";
 import { matchLines } from "@/lib/matching";
 import { mergeDuplicateLines } from "@/lib/receipt-lines";
+import { loadKnownNames } from "@/lib/known-names";
 import type { OcrResult, Receipt } from "@/lib/types";
 
 /** Turn an OCR result into receipt lines matched against the list, and mark the receipt for review. */
@@ -12,14 +13,17 @@ export async function saveOcrResult(supabase: SupabaseClient, receipt: Receipt, 
   // the same product scanned several times → one line with the quantity added up
   const lines = mergeDuplicateLines(ocr.lines);
 
-  const [{ data: items }, { data: aliasRows }] = await Promise.all([
+  const [{ data: items }, { data: aliasRows }, known] = await Promise.all([
     receipt.list_id
       ? supabase.from("list_items").select("id, name").eq("list_id", receipt.list_id)
       : Promise.resolve({ data: [] as { id: string; name: string }[] }),
     supabase.from("item_aliases").select("receipt_key, item_name").eq("household_id", receipt.household_id),
+    loadKnownNames(supabase, receipt.household_id),
   ]);
   const aliases = new Map((aliasRows ?? []).map((a) => [a.receipt_key as string, a.item_name as string]));
-  const matches = matchLines({ lines, items: items ?? [], aliases });
+  // lines not on the list start out named after a name the household already uses, if it's a
+  // confident match ("PISANG CAV" -> "Bananas"); otherwise the receipt text, tidied
+  const matches = matchLines({ lines, items: items ?? [], aliases, known: known.map((k) => k.name) });
 
   // a re-scan replaces previous lines
   await supabase.from("receipt_lines").delete().eq("receipt_id", receipt.id);

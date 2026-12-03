@@ -186,7 +186,16 @@ export interface MatchInput {
   lines: { raw_name: string; is_discount: boolean }[];
   items: { id: string; name: string }[];
   aliases: Map<string, string>; // receiptKey -> item_name
+  /**
+   * Names the household already uses. A line that isn't on the list (and has no learned alias)
+   * starts out named after the closest one if it's a confident match ("BAWANG MER" -> "Bawang
+   * merah"), instead of the receipt's own abbreviation.
+   */
+  known?: string[];
 }
+
+/** How sure a name guess for an unlisted line must be (0.8 keeps "LOTUSS CHO" from becoming Milo). */
+export const NAME_GUESS_THRESHOLD = 0.8;
 
 export interface MatchResult {
   matched_item_id: string | null;
@@ -196,12 +205,22 @@ export interface MatchResult {
 
 export const MATCH_THRESHOLD = 0.5;
 
+function guessName(raw: string, known: string[]): string | null {
+  let best: string | null = null;
+  let bestScore = NAME_GUESS_THRESHOLD;
+  for (const k of known) {
+    const s = score(k, raw);
+    if (s > bestScore || (best === null && s === bestScore)) { best = k; bestScore = s; }
+  }
+  return best;
+}
+
 /** Greedy one-to-one assignment of receipt lines to list items. */
-export function matchLines({ lines, items, aliases }: MatchInput): MatchResult[] {
+export function matchLines({ lines, items, aliases, known = [] }: MatchInput): MatchResult[] {
   const results: MatchResult[] = lines.map((l) => ({
     matched_item_id: null,
     match_score: null,
-    item_name: aliases.get(receiptKey(l.raw_name)) ?? prettify(l.raw_name),
+    item_name: aliases.get(receiptKey(l.raw_name)) ?? (l.is_discount ? null : guessName(l.raw_name, known)) ?? prettify(l.raw_name),
   }));
 
   const pairs: { li: number; ii: number; s: number }[] = [];

@@ -12,12 +12,25 @@ export const PAST_PAGE = 50;
 
 const SUMMARY = "*, list_items(checked, line_total), receipts(status)";
 
-/** Lists still being planned or shopped: few at a time, so all of them (with a safety cap). */
-export async function activeLists(supabase: SupabaseClient, householdId: string): Promise<ListSummary[]> {
-  const { data } = await supabase.from("lists").select(SUMMARY)
+/** ilike pattern for a title search ("kenduri" -> "%kenduri%"), with % and _ taken literally */
+function titlePattern(q: string): string | null {
+  const t = q.trim().slice(0, 100);
+  return t ? `%${t.replace(/[\\%_]/g, (c) => `\\${c}`)}%` : null;
+}
+
+/**
+ * Lists still being planned or shopped: few at a time, so all of them (with a safety cap). Lists
+ * being shopped come first (that's what you need in the store), then planning; newest first in each.
+ */
+export async function activeLists(supabase: SupabaseClient, householdId: string, search = ""): Promise<ListSummary[]> {
+  let req = supabase.from("lists").select(SUMMARY)
     .eq("household_id", householdId).neq("status", "done")
     .order("created_at", { ascending: false }).limit(200);
-  return (data ?? []) as ListSummary[];
+  const like = titlePattern(search);
+  if (like) req = req.ilike("title", like);
+  const { data } = await req;
+  const rank = (l: ListSummary) => (l.status === "shopping" ? 0 : 1);
+  return ((data ?? []) as ListSummary[]).sort((a, b) => rank(a) - rank(b)); // stable: keeps newest first
 }
 
 /**
@@ -25,17 +38,19 @@ export async function activeLists(supabase: SupabaseClient, householdId: string)
  * ("created_at|id" of its last list), so batches never overlap or skip a list, even when new
  * trips are added in between. `next` is null when there are no more.
  */
-export async function pastTrips(supabase: SupabaseClient, householdId: string, after: string | null = null):
+export async function pastTrips(supabase: SupabaseClient, householdId: string, after: string | null = null, search = ""):
   Promise<{ lists: ListSummary[]; next: string | null }> {
-  let q = supabase.from("lists").select(SUMMARY)
+  let req = supabase.from("lists").select(SUMMARY)
     .eq("household_id", householdId).eq("status", "done")
     .order("created_at", { ascending: false }).order("id", { ascending: false })
     .limit(PAST_PAGE + 1); // one extra tells whether there's another batch
+  const like = titlePattern(search);
+  if (like) req = req.ilike("title", like);
   const cursor = parseCursor(after);
   if (cursor) {
-    q = q.or(`created_at.lt."${cursor.at}",and(created_at.eq."${cursor.at}",id.lt.${cursor.id})`);
+    req = req.or(`created_at.lt."${cursor.at}",and(created_at.eq."${cursor.at}",id.lt.${cursor.id})`);
   }
-  const { data, error } = await q;
+  const { data, error } = await req;
   if (error) throw new Error(error.message);
   const rows = (data ?? []) as ListSummary[];
   const lists = rows.slice(0, PAST_PAGE);

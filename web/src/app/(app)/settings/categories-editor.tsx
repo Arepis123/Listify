@@ -17,7 +17,6 @@ import { toast } from "sonner";
 import { createClient } from "@/lib/supabase/client";
 import type { Category } from "@/lib/types";
 import { Button } from "@/components/ui/button";
-import { Accordion, AccordionContent, AccordionItem, AccordionTrigger } from "@/components/ui/accordion";
 import { Input } from "@/components/ui/input";
 import { ConfirmDialog } from "@/components/confirm-dialog";
 
@@ -91,21 +90,7 @@ export function CategoriesEditor({ householdId, initial }: { householdId: string
   }
 
   return (
-    // collapsed by default so a long category list doesn't take over Settings
-    <Accordion type="single" collapsible className="rounded-xl border bg-card text-card-foreground">
-      <AccordionItem value="categories">
-        <AccordionTrigger className="min-w-0 items-center gap-3 px-4 py-4 hover:no-underline">
-          <span className="min-w-0 flex-1">
-            <span className="block text-base font-medium">Categories</span>
-            {/* <span className="text-muted-foreground block truncate text-sm font-normal">
-              {cats.length === 0 ? "None yet" : `${cats.length} · ${cats.map((c) => c.name).join(", ")}`}
-            </span> */}
-          </span>
-        </AccordionTrigger>
-        <AccordionContent className="px-4 pb-4">
-        <p className="text-muted-foreground mb-2 text-sm">
-          Lists are grouped in this order — drag the handle on the left to match your usual store walk. Tap a name to rename it.
-        </p>
+    <div className="bg-card text-card-foreground rounded-xl border px-4 pt-3 pb-4">
         <DndContext id={dndId} sensors={sensors} collisionDetection={closestCenter} onDragEnd={onDragEnd}
           modifiers={[restrictToVerticalAxis, restrictToParentElement]}>
           <SortableContext items={cats.map((c) => c.id)} strategy={verticalListSortingStrategy}>
@@ -125,9 +110,7 @@ export function CategoriesEditor({ householdId, initial }: { householdId: string
             placeholder="New category, e.g. Kuih" enterKeyHint="done" />
           <Button className="shrink-0" disabled={!newName.trim()}><Plus /> Add</Button>
         </form>
-        </AccordionContent>
-      </AccordionItem>
-    </Accordion>
+    </div>
   );
 }
 

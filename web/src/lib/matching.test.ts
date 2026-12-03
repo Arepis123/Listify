@@ -32,3 +32,18 @@ assert.deepEqual(got, ["bread", "milk", "eggs", null, "detergent", "rice", null]
 assert.equal(r[6].item_name, "Kitkat 4f");
 assert.ok(score("Milo", "DUTCH LADY FULL CRM 1L") < 0.5);
 console.log("matching ok", r.map((x) => `${x.item_name}:${x.match_score}`).join(", "));
+
+// lines not on the list: named after a confident household name, else the receipt text
+{
+  const known = ["Bawang merah", "Bananas", "Milo 1kg", "Eggs (30)", "Diapers"];
+  const r = matchLines({
+    lines: ["BAWANG MER", "PISANG CAV", "LOTUSS CHO", "TELUR GRED A 30S", "PROMO DISC"].map((raw_name, i) => ({ raw_name, is_discount: i === 4 })),
+    items: [], aliases: new Map(), known,
+  });
+  const names = r.map((x) => x.item_name);
+  if (JSON.stringify(names) !== JSON.stringify(["Bawang merah", "Bananas", "Lotuss Cho", "Eggs (30)", "Promo Disc"])) throw new Error("name guess: " + names);
+  // a learned alias still wins
+  const a = matchLines({ lines: [{ raw_name: "PISANG CAV", is_discount: false }], items: [], aliases: new Map([["pisang cav", "Pisang Cavendish"]]), known });
+  if (a[0].item_name !== "Pisang Cavendish") throw new Error("alias should win");
+  console.log("name guess ok");
+}

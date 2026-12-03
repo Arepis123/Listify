@@ -4,13 +4,15 @@ import { LIST_SIZE_COOKIE, parseListSize } from "@/lib/list-size";
 import { requireHousehold } from "@/lib/household";
 import type { Category, List, ListItem, Receipt } from "@/lib/types";
 import { ListView } from "./list-view";
-import { itemKey, knownNames } from "@/lib/item-names";
+import { itemKey } from "@/lib/item-names";
+import { loadKnownNames } from "@/lib/known-names";
 
 export default async function ListPage(props: PageProps<"/lists/[id]">) {
   const { id } = await props.params;
   const { supabase, household, userId } = await requireHousehold();
+  const knownNames = loadKnownNames(supabase, household.id); // loads alongside the queries below
 
-  const [{ data: list }, { data: items }, { data: receipts }, { data: history }, { data: members }, { data: categories }, { data: bought }] =
+  const [{ data: list }, { data: items }, { data: receipts }, { data: history }, { data: members }, { data: categories }] =
     await Promise.all([
       supabase.from("lists").select("*").eq("id", id).maybeSingle(),
       supabase.from("list_items").select("*").eq("list_id", id).order("position").order("created_at"),
@@ -24,9 +26,6 @@ export default async function ListPage(props: PageProps<"/lists/[id]">) {
         .limit(800),
       supabase.from("household_members").select("user_id, display_name").eq("household_id", household.id),
       supabase.from("categories").select("*").eq("household_id", household.id).order("position").order("created_at"),
-      // names from scanned receipts too ("Kimball Tomato Sauce 325g"), for suggestions
-      supabase.from("price_history").select("item_name").eq("household_id", household.id)
-        .order("purchased_at", { ascending: false }).limit(800),
     ]);
   if (!list) notFound();
 
@@ -38,10 +37,7 @@ export default async function ListPage(props: PageProps<"/lists/[id]">) {
     if (category_id && !knownCategories[k]) knownCategories[k] = category_id;
   }
   // names the household already uses, most used first: suggested while typing in the Add field
-  const known = knownNames([
-    ...(history ?? []).map((h) => h.name as string),
-    ...(bought ?? []).map((b) => b.item_name as string),
-  ]).slice(0, 500);
+  const known = await knownNames;
 
   return (
     <ListView

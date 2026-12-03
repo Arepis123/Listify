@@ -9,8 +9,12 @@ import { compressReceipt } from "@/lib/image";
 import { money, qty as fmtQty, shortDate } from "@/lib/format";
 import type { List, ListItem, Receipt, ReceiptLine } from "@/lib/types";
 import { formatWeight, parseWeight, perKg } from "@/lib/weight";
-import { itemKey } from "@/lib/item-names";
+import { type Known, itemKey } from "@/lib/item-names";
+import { NameSuggestInput } from "@/components/name-suggest-input";
+import { DatePicker } from "@/components/date-picker";
+import { Field, FieldLabel } from "@/components/ui/field";
 import { type PushState, enablePush, pushState } from "@/lib/push-client";
+import { categoriseReceiptItems, startTripFromReceipt } from "../../../../actions";
 import { AlertTriangle, Bell, BellRing, Camera, CheckCircle2, ChevronLeft, Hourglass, ImageIcon, Loader2, RefreshCw, Weight } from "lucide-react";
 import { toast } from "sonner";
 import type { RealtimePostgresChangesPayload } from "@supabase/supabase-js";
@@ -25,7 +29,8 @@ import { NativeSelect, NativeSelectOption } from "@/components/ui/native-select"
 import { cn } from "@/lib/utils";
 
 interface Props {
-  list: List;
+  /** null when starting from a receipt (an unplanned trip): the trip is made when the photo is picked */
+  list: List | null;
   items: ListItem[];
   initialReceipt: Receipt | null;
   initialLines: ReceiptLine[];
@@ -33,6 +38,8 @@ interface Props {
   keepImages: boolean;
   /** itemKey()s of items this household has bought by weight before */
   weighedNames: string[];
+  /** names the household already uses, suggested when typing an item's name */
+  known: Known[];
 }
 
 type Phase = "idle" | "compressing" | "uploading" | "waking" | "sending";
@@ -65,7 +72,11 @@ function minutesSince(iso: string | null, now: number): number {
   return iso ? Math.max(0, Math.floor((now - new Date(iso).getTime()) / 60000)) : 0;
 }
 
-export function ReceiptFlow({ list, items, initialReceipt, initialLines, imageUrl, keepImages, weighedNames }: Props) {
+export function ReceiptFlow({ list: initialList, items, initialReceipt, initialLines, imageUrl, keepImages, weighedNames, known }: Props) {
+  const [list, setList] = useState(initialList);
+  // set when this screen created the trip: once the receipt is being read, move to the trip's own
+  // receipt page so a refresh (or reopening the app) finds it
+  const createdTrip = useRef<string | null>(null);
   const supabase = createClient();
   const router = useRouter();
   const [receipt, setReceipt] = useState(initialReceipt);
@@ -143,7 +154,8 @@ export function ReceiptFlow({ list, items, initialReceipt, initialLines, imageUr
     const queuedAt = new Date().toISOString();
     setNow(Date.now());
     setReceipt((r) => (r ? { ...r, status: "processing", error: null, ocr_queued_at: queuedAt } : r));
-    router.refresh();
+    if (createdTrip.current) router.replace(`/lists/${createdTrip.current}/receipt`);
+    else router.refresh();
   }
 
   // photo uploaded earlier but never handed over (app closed while waking up): pick it up again
@@ -163,17 +175,25 @@ export function ReceiptFlow({ list, items, initialReceipt, initialLines, imageUr
       const blob = await compressReceipt(file);
 
       setPhase("uploading");
+      let trip = list;
+      if (!trip) {
+        const res = await startTripFromReceipt();
+        if ("error" in res) throw new Error(res.error);
+        trip = res.list;
+        setList(trip);
+        createdTrip.current = trip.id;
+      }
       let r = receipt;
       if (!r) {
         const { data, error } = await supabase
           .from("receipts")
-          .insert({ household_id: list.household_id, list_id: list.id })
+          .insert({ household_id: trip.household_id, list_id: trip.id })
           .select("*")
           .single();
         if (error) throw error;
         r = data as Receipt;
       }
-      const path = `${list.household_id}/${r.id}.jpg`;
+      const path = `${trip.household_id}/${r.id}.jpg`;
       const { error: upErr } = await supabase.storage
         .from("receipts")
         .upload(path, blob, { contentType: "image/jpeg", upsert: true });
@@ -202,12 +222,12 @@ export function ReceiptFlow({ list, items, initialReceipt, initialLines, imageUr
   return (
     <main className="px-4 pt-4">
       <header className="mb-4 flex items-start gap-1">
-        <Link href={`/lists/${list.id}`} aria-label="Back" className={cn(buttonVariants({ variant: "ghost", size: "icon" }), "-ml-2 shrink-0")}>
+        <Link href={list ? `/lists/${list.id}` : "/"} aria-label="Back" className={cn(buttonVariants({ variant: "ghost", size: "icon" }), "-ml-2 shrink-0")}>
           <ChevronLeft className="size-5" />
         </Link>
         <div className="min-w-0 pt-1">
           <h1 className="truncate text-xl font-semibold tracking-tight">Receipt</h1>
-          <p className="text-muted-foreground truncate text-sm">{list.title}</p>
+          <p className="text-muted-foreground truncate text-sm">{list ? list.title : "Bought without a list"}</p>
         </div>
       </header>
 
@@ -275,6 +295,7 @@ export function ReceiptFlow({ list, items, initialReceipt, initialLines, imageUr
           imageUrl={imageUrl}
           keepImages={keepImages}
           weighedNames={weighedNames}
+          known={known}
           onRescan={() => scan(receipt.id)}
           onReplace={onFile}
         />
@@ -355,9 +376,9 @@ function Uploader({ onFile, hasImage }: { onFile: (f: File) => void; hasImage: b
 
 const NEW_ITEM = "__new__";
 
-function ReviewEditor({ receipt, initialLines, items, imageUrl, keepImages, weighedNames, onRescan, onReplace }: {
+function ReviewEditor({ receipt, initialLines, items, imageUrl, keepImages, weighedNames, known, onRescan, onReplace }: {
   receipt: Receipt; initialLines: ReceiptLine[]; items: ListItem[]; imageUrl: string | null;
-  keepImages: boolean; weighedNames: string[]; onRescan: () => void; onReplace: (f: File) => void;
+  keepImages: boolean; weighedNames: string[]; known: Known[]; onRescan: () => void; onReplace: (f: File) => void;
 }) {
   const supabase = createClient();
   const router = useRouter();
@@ -432,6 +453,9 @@ function ReviewEditor({ receipt, initialLines, items, imageUrl, keepImages, weig
       if (e2) throw e2;
       const { error: e3 } = await supabase.rpc("confirm_receipt", { p_receipt: receipt.id });
       if (e3) throw e3;
+      // lines that weren't on the list became new items: give them categories (best effort)
+      await categoriseReceiptItems(receipt.id,
+        lines.filter((l) => !l.matched_item_id && !l.excluded && !l.is_discount).map((l) => l.id)).catch(() => {});
       if (!keepImages && receipt.storage_path) {
         await supabase.storage.from("receipts").remove([receipt.storage_path]);
         await supabase.from("receipts").update({ storage_path: null }).eq("id", receipt.id);
@@ -452,16 +476,15 @@ function ReviewEditor({ receipt, initialLines, items, imageUrl, keepImages, weig
             <Label htmlFor="store">Store</Label>
             <Input id="store" value={store} disabled={!editing} onChange={(e) => setStore(e.target.value)} />
           </div>
-          {/* min-w-0: grid columns may shrink (iOS gives date inputs a wide built-in minimum) */}
-          <div className="min-w-0 space-y-2">
-            <Label htmlFor="date">Date</Label>
-            <Input id="date" type="date" value={date} disabled={!editing} onChange={(e) => setDate(e.target.value)} />
-          </div>
-          <div className="min-w-0 space-y-2">
-            <Label htmlFor="total">Total (RM)</Label>
+          <Field className="min-w-0 gap-2">
+            <FieldLabel htmlFor="date">Date</FieldLabel>
+            <DatePicker id="date" value={date} disabled={!editing} onChange={setDate} />
+          </Field>
+          <Field className="min-w-0 gap-2">
+            <FieldLabel htmlFor="total">Total (RM)</FieldLabel>
             <Input id="total" inputMode="decimal" className="tabular-nums" value={total} disabled={!editing}
               onChange={(e) => setTotal(e.target.value)} />
-          </div>
+          </Field>
         </CardContent>
       </Card>
 
@@ -493,6 +516,11 @@ function ReviewEditor({ receipt, initialLines, items, imageUrl, keepImages, weig
               </div>
             ) : editing ? (
               <div className="grid grid-cols-[1fr_auto_auto] gap-2">
+                {/* a trip started from the receipt has no list to match against: just the name */}
+                {items.length === 0 ? (
+                  <NameSuggestInput placeholder="Item name" aria-label={`Name for ${l.raw_name}`} known={known}
+                    value={l.item_name ?? ""} onChange={(v) => update(l.id, { item_name: v })} />
+                ) : (
                 <NativeSelect className="w-full min-w-0" aria-label={`Match for ${l.raw_name}`}
                   value={l.matched_item_id ?? NEW_ITEM}
                   onChange={(e) => {
@@ -505,6 +533,7 @@ function ReviewEditor({ receipt, initialLines, items, imageUrl, keepImages, weig
                   <NativeSelectOption value={NEW_ITEM}>+ Not on list — add as new</NativeSelectOption>
                   {items.map((i) => <NativeSelectOption key={i.id} value={i.id}>{i.name}</NativeSelectOption>)}
                 </NativeSelect>
+                )}
                 <Input inputMode="decimal" className="w-24 text-right tabular-nums" aria-label="Price"
                   value={String(l.line_total)} onChange={(e) => setPrice(l, e.target.value)} />
                 <Button type="button" size="icon" variant={showWeight(l) ? "secondary" : "ghost"}
@@ -517,9 +546,9 @@ function ReviewEditor({ receipt, initialLines, items, imageUrl, keepImages, weig
                   }}>
                   <Weight />
                 </Button>
-                {!l.matched_item_id && (
-                  <Input className="col-span-3" placeholder="Item name" aria-label="Item name"
-                    value={l.item_name ?? ""} onChange={(e) => update(l.id, { item_name: e.target.value })} />
+                {!l.matched_item_id && items.length > 0 && (
+                  <NameSuggestInput className="col-span-3" placeholder="Item name" aria-label="Item name" known={known}
+                    value={l.item_name ?? ""} onChange={(v) => update(l.id, { item_name: v })} />
                 )}
                 {showWeight(l) && (
                   <div className="col-span-3 flex items-center gap-2">

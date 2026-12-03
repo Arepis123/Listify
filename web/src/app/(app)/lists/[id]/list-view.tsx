@@ -9,7 +9,7 @@ import { money, qty as fmtQty } from "@/lib/format";
 import type { Category, List, ListItem, Receipt } from "@/lib/types";
 import { UNCATEGORISED, guessCategoryFor } from "@/lib/categories";
 import { deleteList, duplicateList } from "../../../actions";
-import { ChevronLeft, CloudOff, Copy, Minus, MoreHorizontal, Pencil, Plus, RotateCcw, Tag, Trash2, X } from "lucide-react";
+import { Check, ChevronLeft, CloudOff, Copy, Minus, MoreHorizontal, Pencil, Plus, RotateCcw, Tag, Trash2, X } from "lucide-react";
 import {
   Dialog, DialogClose, DialogContent, DialogFooter, DialogHeader, DialogTitle,
 } from "@/components/ui/dialog";
@@ -251,6 +251,9 @@ export function ListView({ initialList, initialItems, receipt, known, knownCateg
   const onListKeys = useMemo(() => new Set(items.map((i) => itemKey(i.name))), [items]);
   const checkedCount = items.filter((i) => i.checked).length;
   const spent = items.reduce((s, i) => s + Number(i.line_total ?? 0), 0);
+  // a trip that's already been paid for: back in planning only to fix its items, so it's
+  // completed again rather than shopped again
+  const pastTrip = spent > 0 || receipt?.status === "confirmed";
 
   function fail(msg: string, rollback: () => void) {
     rollback();
@@ -413,7 +416,10 @@ export function ListView({ initialList, initialItems, receipt, known, knownCateg
 
   async function setStatus(status: List["status"]) {
     const prev = list;
-    const patch = { status, completed_at: status === "done" ? new Date().toISOString() : null };
+    // a past trip keeps its date while being edited, so completing it again doesn't move it to today
+    const completed_at = status === "done" ? list.completed_at ?? new Date().toISOString()
+      : pastTrip ? list.completed_at : null;
+    const patch = { status, completed_at };
     setList({ ...list, ...patch });
     const { error } = await supabase.from("lists").update(patch).eq("id", list.id);
     if (error) fail("Couldn't update list", () => setList(prev));
@@ -451,7 +457,7 @@ export function ListView({ initialList, initialItems, receipt, known, knownCateg
         <div className="min-w-0 flex-1 pt-1">
           <h1 className="truncate text-xl font-semibold tracking-tight">{list.title}</h1>
           <p className="text-muted-foreground text-sm">
-            {mode === "planning" && `${items.length} item${items.length === 1 ? "" : "s"} · Planning`}
+            {mode === "planning" && `${items.length} item${items.length === 1 ? "" : "s"} · ${pastTrip ? "Editing past trip" : "Planning"}`}
             {mode === "shopping" && `${checkedCount} of ${items.length} in trolley`}
             {mode === "done" && (spent > 0 ? `Spent ${money(spent)}${list.store_name ? ` at ${list.store_name}` : ""}` : "Shopping done")}
           </p>
@@ -568,7 +574,12 @@ export function ListView({ initialList, initialItems, receipt, known, knownCateg
       )}
 
       <div className="sticky bottom-[calc(var(--nav-total)+0.5rem)] mt-6 pb-2">
-        {mode === "planning" && items.length > 0 && (
+        {mode === "planning" && pastTrip && (
+          <Button size="lg" className="w-full shadow-lg" onClick={() => setStatus("done")}>
+            <Check /> Mark as complete
+          </Button>
+        )}
+        {mode === "planning" && !pastTrip && items.length > 0 && (
           <Button size="lg" className="w-full shadow-lg" onClick={() => setStatus("shopping")}>Start shopping</Button>
         )}
         {mode === "shopping" && (
