@@ -189,7 +189,12 @@ export function ListView({ initialList, initialItems, receipt, known, stores, kn
     });
     const goOnline = () => { setOnline(true); flush().then(() => refetch()); };
     const goOffline = () => setOnline(false);
-    const onVisible = () => { if (document.visibilityState === "visible") flush(); };
+    // back from the background (an iPhone freezes the app there, so live changes were missed):
+    // catch up on items, and on the receipt (it may have been read meanwhile)
+    const onVisible = () => {
+      if (document.visibilityState !== "visible") return;
+      flush().then(() => refetch()).then(() => router.refresh());
+    };
     window.addEventListener("online", goOnline);
     window.addEventListener("offline", goOffline);
     document.addEventListener("visibilitychange", onVisible);
@@ -552,7 +557,7 @@ export function ListView({ initialList, initialItems, receipt, known, stores, kn
           </DialogContent>
         </Dialog>
         <ConfirmDialog open={confirmDelete} onOpenChange={setConfirmDelete}
-          title="Delete this list?" description="Its items, ticks and receipt are removed for everyone in the household."
+          title="Delete this list?" description="Its items, ticks, receipt and the prices from it are removed for everyone in the household."
           onConfirm={() => startTransition(() => deleteList(list.id))} />
       </header>
 

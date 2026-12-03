@@ -1,4 +1,4 @@
-import { notFound } from "next/navigation";
+import { redirect } from "next/navigation";
 import { requireHousehold } from "@/lib/household";
 import type { List, ListItem, Receipt, ReceiptLine } from "@/lib/types";
 import { ReceiptFlow } from "./receipt-flow";
@@ -18,7 +18,8 @@ export default async function ReceiptPage(props: PageProps<"/lists/[id]/receipt"
     // items this household has bought by weight before: their lines ask for the weight
     supabase.from("price_history").select("item_name").eq("household_id", household.id).eq("unit", "kg").limit(1000),
   ]);
-  if (!list) notFound();
+  // deleted (e.g. opened from an older notification): back to Lists, saying why
+  if (!list) redirect("/?gone=1");
   const receipt = (receipts?.[0] ?? null) as Receipt | null;
 
   let lines: ReceiptLine[] = [];

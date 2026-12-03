@@ -109,23 +109,46 @@ export function ReceiptFlow({ list: initialList, items, initialReceipt, initialL
 
   // the result arrives in the background: listen for this receipt changing
   const receiptId = receipt?.id;
+  const status = useRef(receipt?.status);
+  useEffect(() => { status.current = receipt?.status; }, [receipt?.status]);
   useEffect(() => {
     if (!receiptId) return;
+    const apply = (next: Receipt) => {
+      let changed = false;
+      setReceipt((cur) => {
+        if (cur?.status === next.status) return cur;
+        changed = true;
+        if (cur?.status === "processing" && next.status === "review") toast.success("Receipt read — ready to review");
+        if (cur?.status === "processing" && next.status === "failed") toast.error("Couldn't read the receipt");
+        return next;
+      });
+      if (!changed) return;
+      if (next.status === "failed") setError(next.error);
+      if (next.status === "review" || next.status === "failed") router.refresh();
+    };
     const channel = supabase
       .channel(`receipt:${receiptId}`)
       .on("postgres_changes", { event: "UPDATE", schema: "public", table: "receipts", filter: `id=eq.${receiptId}` },
-        (payload: RealtimePostgresChangesPayload<Receipt>) => {
-          const next = payload.new as Receipt;
-          setReceipt((cur) => {
-            if (cur?.status === "processing" && next.status === "review") toast.success("Receipt read — ready to review");
-            if (cur?.status === "processing" && next.status === "failed") toast.error("Couldn't read the receipt");
-            return next;
-          });
-          if (next.status === "failed") setError(next.error);
-          if (next.status === "review" || next.status === "failed") router.refresh();
-        })
+        (payload: RealtimePostgresChangesPayload<Receipt>) => apply(payload.new as Receipt))
       .subscribe();
-    return () => { supabase.removeChannel(channel); };
+
+    // An iPhone freezes the app in the background, and a change sent meanwhile never arrives: ask
+    // again when the app is back on screen (and now and then, in case the connection dropped).
+    const check = async () => {
+      if (document.visibilityState !== "visible") return;
+      const { data } = await supabase.from("receipts").select("*").eq("id", receiptId).maybeSingle();
+      if (data) apply(data as Receipt);
+      else router.refresh(); // the list (and its receipt) was deleted: the page sends you to Lists
+    };
+    const t = setInterval(() => { if (status.current === "processing") check(); }, 20_000);
+    document.addEventListener("visibilitychange", check);
+    window.addEventListener("pageshow", check);
+    return () => {
+      supabase.removeChannel(channel);
+      clearInterval(t);
+      document.removeEventListener("visibilitychange", check);
+      window.removeEventListener("pageshow", check);
+    };
   }, [receiptId, supabase, router]);
 
   // tick the "waiting for N min" counter while a receipt is being read

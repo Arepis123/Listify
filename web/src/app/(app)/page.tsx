@@ -6,9 +6,10 @@ import { ListRow } from "./list-row";
 import { PastTrips } from "./past-trips";
 import { ListsHeader } from "./lists-header";
 import { loadKnownStores } from "@/lib/known-names";
+import { GoneNotice } from "./gone-notice";
 
 export default async function HomePage(props: PageProps<"/">) {
-  const { q } = (await props.searchParams) as { q?: string };
+  const { q, gone } = (await props.searchParams) as { q?: string; gone?: string };
   const search = (q ?? "").trim().slice(0, 100);
   const { supabase, household, households } = await requireHousehold();
   // active lists in full; past trips in batches of 50 (more load while scrolling)
@@ -19,6 +20,7 @@ export default async function HomePage(props: PageProps<"/">) {
 
   return (
     <main className="px-4 pt-6">
+      {gone && <GoneNotice />}
       <ListsHeader households={households} activeId={household.id} search={search} stores={stores} />
 
       {search && active.length === 0 && past.lists.length === 0 && (

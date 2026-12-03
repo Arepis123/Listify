@@ -324,9 +324,13 @@ export async function loadPastTrips(after: string, search = "") {
 
 export async function deleteList(listId: string) {
   const { supabase } = await requireHousehold();
+  // its receipts go with it (cascade), and with them their prices: delete their photos too
+  const { data: receipts } = await supabase.from("receipts").select("storage_path, extra_paths").eq("list_id", listId);
   const { error } = await supabase.from("lists").delete().eq("id", listId);
   if (error) throw new Error(error.message);
-  revalidatePath("/");
+  const photos = (receipts ?? []).flatMap((r) => [r.storage_path, ...(r.extra_paths ?? [])]).filter((p): p is string => !!p);
+  if (photos.length) await deletePhotos(supabase, photos);
+  revalidatePath("/", "layout"); // Lists, Prices and Spending
   redirect("/");
 }
 

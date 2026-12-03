@@ -1,4 +1,4 @@
-import { notFound } from "next/navigation";
+import { redirect } from "next/navigation";
 import { cookies } from "next/headers";
 import { LIST_SIZE_COOKIE, parseListSize } from "@/lib/list-size";
 import { requireHousehold } from "@/lib/household";
@@ -30,7 +30,8 @@ export default async function ListPage(props: PageProps<"/lists/[id]">) {
       supabase.from("household_members").select("user_id, display_name").eq("household_id", household.id),
       supabase.from("categories").select("*").eq("household_id", household.id).order("position").order("created_at"),
     ]);
-  if (!list) notFound();
+  // deleted (e.g. opened from an older notification): back to Lists, saying why
+  if (!list) redirect("/?gone=1");
 
   // grouped in the aisle order of the store this list is for, if that store has its own order
   const { data: layout } = list.store_name
