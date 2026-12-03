@@ -112,6 +112,10 @@ OCR_IMAGE_ORIGIN=http://host.docker.internal:55321     # OCR container -> local 
 DEV_LAN_HOSTS=<mac-lan-ip>                             # lets your iPhone load the dev server
 SUPABASE_SECRET_KEY=<from `npx supabase status`>       # server-only
 OCR_CALLBACK_ORIGIN=http://host.docker.internal:3001   # OCR container -> Next dev server
+R2_ACCOUNT_ID=<Cloudflare account id>                  # receipt photos (optional; else Supabase)
+R2_ACCESS_KEY_ID=<R2 API token: Access Key ID>          # server-only
+R2_SECRET_ACCESS_KEY=<R2 API token: Secret Access Key>  # server-only
+R2_BUCKET=listify-receipts-dev
 NEXT_PUBLIC_VAPID_PUBLIC_KEY=<npx web-push generate-vapid-keys>
 VAPID_PRIVATE_KEY=<from the same command>              # server-only
 ```
@@ -135,7 +139,9 @@ cd web && npx tsx src/lib/store-layouts.test.ts # category order per store
 ```
 
 ## Free-tier notes
-- **Storage**: 1 GB ≈ 4,000–5,000 compressed receipts. Settings → "Keep receipt photos" off
+- **Storage**: receipt photos go to Cloudflare R2 when `R2_*` is set (10 GB free, no download
+  fees, ≈ 40,000 compressed receipts; older photos stay readable in Supabase Storage); without it,
+  Supabase Storage: 1 GB ≈ 4,000–5,000 compressed receipts. Settings → "Keep receipt photos" off
   deletes each photo after confirming (prices are kept).
 - **Supabase pauses** projects after 7 days with no activity; normal weekly use keeps it awake,
   otherwise click "Restore" in the dashboard.

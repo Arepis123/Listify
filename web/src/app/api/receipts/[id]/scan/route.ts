@@ -2,6 +2,7 @@ import { NextResponse } from "next/server";
 import { createClient } from "@/lib/supabase/server";
 import { imageUrlForOcr, ocrCallbackUrl, ocrConfig } from "@/lib/ocr";
 import { markFailed } from "@/lib/receipt-ocr";
+import { photoLinks } from "@/lib/photos";
 import type { Receipt } from "@/lib/types";
 
 export const dynamic = "force-dynamic";
@@ -23,12 +24,9 @@ export async function POST(req: Request, ctx: RouteContext<"/api/receipts/[id]/s
   // long-lived links: on a free server the receipt may wait in a queue for a while. A long
   // receipt photographed in parts sends every part, top to bottom, to be read as one.
   const paths = [receipt.storage_path, ...(receipt.extra_paths ?? [])];
-  const { data: signed, error: signErr } = await supabase.storage
-    .from("receipts")
-    .createSignedUrls(paths, 3 * 60 * 60);
-  const urls = (signed ?? []).map((s) => s.signedUrl).filter((u): u is string => !!u);
-  if (signErr || urls.length !== paths.length) {
-    const r = await markFailed(supabase, id, `Could not read image: ${signErr?.message ?? "a photo is missing"}`);
+  const urls = (await photoLinks(supabase, paths, 3 * 60 * 60)).filter((u): u is string => !!u);
+  if (urls.length !== paths.length) {
+    const r = await markFailed(supabase, id, "Could not read image: a photo is missing");
     return NextResponse.json(r, { status: 502 });
   }
 

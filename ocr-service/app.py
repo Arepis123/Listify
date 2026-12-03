@@ -34,7 +34,8 @@ logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(mess
 logging.getLogger("httpx").setLevel(logging.WARNING)
 
 API_KEY = os.environ.get("OCR_API_KEY", "")
-# Only fetch images from your Supabase project, e.g. "abcd1234.supabase.co"
+# Only fetch images from these hosts (comma-separated): where receipt photos are stored, e.g.
+# "<account>.r2.cloudflarestorage.com,abcd1234.supabase.co" (R2, plus Supabase for older photos)
 ALLOWED_IMAGE_HOST = os.environ.get("ALLOWED_IMAGE_HOST", "")
 # Only send results to the Listify web app, e.g. "listify.vercel.app"
 ALLOWED_CALLBACK_HOST = os.environ.get("ALLOWED_CALLBACK_HOST", "")
@@ -74,7 +75,8 @@ def require_key(authorization: str = Header(default="")) -> None:
 def _check_url(url: str, allowed_host: str, what: str) -> None:
     u = urlparse(url)
     schemes = ("https", "http") if ALLOW_HTTP else ("https",)
-    if u.scheme not in schemes or (allowed_host and u.hostname != allowed_host):
+    allowed = {h.strip().lower() for h in allowed_host.split(",") if h.strip()}
+    if u.scheme not in schemes or (allowed and (u.hostname or "").lower() not in allowed):
         raise HTTPException(400, f"{what} host not allowed")
 
 

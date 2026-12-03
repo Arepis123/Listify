@@ -4,6 +4,7 @@ import type { List, ListItem, Receipt, ReceiptLine } from "@/lib/types";
 import { ReceiptFlow } from "./receipt-flow";
 import { itemKey } from "@/lib/item-names";
 import { loadKnownNames } from "@/lib/known-names";
+import { photoLinks } from "@/lib/photos";
 
 export default async function ReceiptPage(props: PageProps<"/lists/[id]/receipt">) {
   const { id } = await props.params;
@@ -27,10 +28,7 @@ export default async function ReceiptPage(props: PageProps<"/lists/[id]/receipt"
     lines = (data ?? []) as ReceiptLine[];
     // every photo of the receipt, top to bottom (a long one may be in parts)
     const paths = receipt.storage_path ? [receipt.storage_path, ...(receipt.extra_paths ?? [])] : [];
-    if (paths.length) {
-      const { data: signed } = await supabase.storage.from("receipts").createSignedUrls(paths, 3600);
-      imageUrls = (signed ?? []).map((s) => s.signedUrl).filter((u): u is string => !!u);
-    }
+    if (paths.length) imageUrls = (await photoLinks(supabase, paths, 3600)).filter((u): u is string => !!u);
   }
 
   return (

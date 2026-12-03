@@ -16,6 +16,9 @@ export function imageUrlForOcr(signedUrl: string): string {
   const origin = process.env.OCR_IMAGE_ORIGIN;
   if (!origin) return signedUrl;
   const u = new URL(signedUrl);
+  // only local Supabase links need it; R2 links are reachable as they are
+  const supabase = process.env.NEXT_PUBLIC_SUPABASE_URL ? new URL(process.env.NEXT_PUBLIC_SUPABASE_URL) : null;
+  if (supabase && u.host !== supabase.host) return signedUrl;
   return origin.replace(/\/$/, "") + u.pathname + u.search;
 }
 

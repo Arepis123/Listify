@@ -15,7 +15,9 @@ import { NameSuggestInput } from "@/components/name-suggest-input";
 import { DatePicker } from "@/components/date-picker";
 import { Field, FieldLabel } from "@/components/ui/field";
 import { type PushPrefs, type PushState, getPrefs, pushState, setPrefs } from "@/lib/push-client";
-import { categoriseReceiptItems, startTripFromReceipt } from "../../../../actions";
+import {
+  attachReceiptPhotos, categoriseReceiptItems, prepareReceiptUpload, removeReceiptPhotos, startTripFromReceipt,
+} from "../../../../actions";
 import { AlertTriangle, Bell, BellRing, Camera, CheckCircle2, ChevronLeft, Hourglass, ImageIcon, Loader2, Plus, RefreshCw, ScanLine, Weight, X } from "lucide-react";
 import { toast } from "sonner";
 import type { RealtimePostgresChangesPayload } from "@supabase/supabase-js";
@@ -213,25 +215,30 @@ export function ReceiptFlow({ list: initialList, items, initialReceipt, initialL
         if (error) throw error;
         r = data as Receipt;
       }
-      // part 1 keeps the usual name; parts 2.. get -2, -3, …
-      const paths = blobs.map((_, i) => `${trip.household_id}/${r.id}${i === 0 ? "" : `-${i + 1}`}.jpg`);
-      for (let i = 0; i < blobs.length; i++) {
-        const { error: upErr } = await supabase.storage
-          .from("receipts")
-          .upload(paths[i], blobs[i], { contentType: "image/jpeg", upsert: true });
-        if (upErr) throw upErr;
+      // Cloudflare R2: the phone uploads straight to it with links from the server. Without R2
+      // set up, Supabase Storage as before. Part 1 keeps the plain name; parts 2.. get -2, -3, …
+      const targets = await prepareReceiptUpload(r.id, blobs.length);
+      if (targets && "error" in targets) throw new Error(targets.error);
+      let paths: string[];
+      if (targets) {
+        for (let i = 0; i < blobs.length; i++) {
+          const res = await fetch(targets[i].url, { method: "PUT", body: blobs[i], headers: { "content-type": "image/jpeg" } });
+          if (!res.ok) throw new Error(`Couldn't upload the photo (${res.status})`);
+        }
+        paths = targets.map((t) => t.path);
+      } else {
+        paths = blobs.map((_, i) => `${trip.household_id}/${r.id}${i === 0 ? "" : `-${i + 1}`}.jpg`);
+        for (let i = 0; i < blobs.length; i++) {
+          const { error: upErr } = await supabase.storage
+            .from("receipts")
+            .upload(paths[i], blobs[i], { contentType: "image/jpeg", upsert: true });
+          if (upErr) throw upErr;
+        }
       }
-      // fewer parts than last time: the leftover photos go
-      const stale = (r.extra_paths ?? []).filter((p) => !paths.includes(p));
-      if (stale.length) await supabase.storage.from("receipts").remove(stale);
-      const { data: updated, error: updErr } = await supabase
-        .from("receipts")
-        .update({ storage_path: paths[0], extra_paths: paths.slice(1), status: "uploaded", error: null, ocr_queued_at: null })
-        .eq("id", r.id)
-        .select("*")
-        .single();
-      if (updErr) throw updErr;
-      setReceipt(updated as Receipt);
+      // save where they are; older photos no longer used (fewer parts, or the old store) are deleted
+      const attached = await attachReceiptPhotos(r.id, paths);
+      if ("error" in attached) throw new Error(attached.error);
+      setReceipt(attached.receipt);
       setParts([]);
       resumed.current = true;
       await scan(r.id);
@@ -561,10 +568,7 @@ function ReviewEditor({ receipt, initialLines, items, imageUrls, keepImages, wei
       // lines that weren't on the list became new items: give them categories (best effort)
       await categoriseReceiptItems(receipt.id,
         lines.filter((l) => !l.matched_item_id && !l.excluded && !l.is_discount).map((l) => l.id)).catch(() => {});
-      if (!keepImages && receipt.storage_path) {
-        await supabase.storage.from("receipts").remove([receipt.storage_path, ...(receipt.extra_paths ?? [])]);
-        await supabase.from("receipts").update({ storage_path: null, extra_paths: [] }).eq("id", receipt.id);
-      }
+      if (!keepImages && receipt.storage_path) await removeReceiptPhotos(receipt.id);
       router.push(`/lists/${receipt.list_id}`);
       router.refresh();
     } catch (e) {

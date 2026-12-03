@@ -1,5 +1,6 @@
 import { requireHousehold } from "@/lib/household";
 import { HouseholdForm } from "../settings-form";
+import { freeStorageGb } from "@/lib/photos";
 import { Subpage, SubpageHeader } from "../menu";
 
 export default async function HouseholdSettingsPage() {
@@ -11,7 +12,7 @@ export default async function HouseholdSettingsPage() {
       <SubpageHeader title={personal ? "Personal space" : "Household"}
         description={personal ? "Only you can see this space." : "Shared by everyone in it."} />
       <HouseholdForm householdName={household.name} keepImages={household.keep_receipt_images}
-        storedImages={count ?? 0} personal={personal} />
+        storedImages={count ?? 0} personal={personal} freeGb={freeStorageGb()} />
     </Subpage>
   );
 }

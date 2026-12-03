@@ -8,7 +8,8 @@ import { defaultListBase, uniqueListName } from "@/lib/list-name";
 import { pastTrips } from "@/lib/lists";
 import { listMessage, notifyHousehold } from "@/lib/push";
 import { createAdminClient } from "@/lib/supabase/admin";
-import type { Category, List } from "@/lib/types";
+import type { Category, List, Receipt } from "@/lib/types";
+import { deleteHouseholdPhotos, deletePhotos, uploadTargets } from "@/lib/photos";
 import { itemKey } from "@/lib/item-names";
 import { guessCategoryFor } from "@/lib/categories";
 
@@ -98,10 +99,7 @@ export async function leaveHousehold(householdId: string): Promise<FormState> {
     .eq("household_id", householdId);
   if (count === 1) {
     // last one out: delete receipt photos while we still have access (rows go by cascade)
-    const { data: files } = await supabase.storage.from("receipts").list(householdId, { limit: 1000 });
-    if (files?.length) {
-      await supabase.storage.from("receipts").remove(files.map((f) => `${householdId}/${f.name}`));
-    }
+    await deleteHouseholdPhotos(supabase, householdId);
   }
 
   const { error } = await supabase.rpc("leave_household", { p_household: householdId });
@@ -256,6 +254,49 @@ export async function categoriseReceiptItems(receiptId: string, lineIds: string[
   }
   await Promise.all([...byCategory].map(([category_id, itemIds]) =>
     supabase.from("list_items").update({ category_id }).in("id", itemIds)));
+}
+
+// ---------- receipt photos (Cloudflare R2; older ones in Supabase Storage) ----------
+
+/** The receipt, if this person can see it (row-level security decides). */
+async function myReceipt(receiptId: string) {
+  const { supabase } = await requireHousehold();
+  const { data } = await supabase.from("receipts").select("*").eq("id", receiptId).maybeSingle<Receipt>();
+  return { supabase, receipt: data };
+}
+
+/**
+ * Links for the phone to upload a receipt's photo(s) straight to storage (valid 10 minutes).
+ * Null when R2 isn't set up: the phone then uploads to Supabase Storage as before.
+ */
+export async function prepareReceiptUpload(receiptId: string, parts: number):
+  Promise<{ path: string; url: string }[] | null | { error: string }> {
+  const { receipt } = await myReceipt(receiptId);
+  if (!receipt) return { error: "Receipt not found" };
+  return uploadTargets(receipt.household_id, receipt.id, Math.min(Math.max(1, parts), 4));
+}
+
+/** The photo(s) are uploaded: save where they are, and delete any older ones no longer used. */
+export async function attachReceiptPhotos(receiptId: string, paths: string[]): Promise<{ receipt: Receipt } | { error: string }> {
+  const { supabase, receipt } = await myReceipt(receiptId);
+  if (!receipt) return { error: "Receipt not found" };
+  const mine = (p: string) => p.replace(/^r2:/, "").startsWith(`${receipt.household_id}/${receipt.id}`);
+  if (!paths.length || paths.length > 4 || !paths.every(mine)) return { error: "Invalid photo" };
+  const before = [receipt.storage_path, ...(receipt.extra_paths ?? [])].filter((p): p is string => !!p);
+  const { data, error } = await supabase.from("receipts")
+    .update({ storage_path: paths[0], extra_paths: paths.slice(1), status: "uploaded", error: null, ocr_queued_at: null })
+    .eq("id", receipt.id).select("*").single<Receipt>();
+  if (error) return { error: error.message };
+  await deletePhotos(supabase, before.filter((p) => !paths.includes(p)));
+  return { receipt: data };
+}
+
+/** After confirming, when the household doesn't keep receipt photos. */
+export async function removeReceiptPhotos(receiptId: string): Promise<void> {
+  const { supabase, receipt } = await myReceipt(receiptId);
+  if (!receipt?.storage_path) return;
+  await deletePhotos(supabase, [receipt.storage_path, ...(receipt.extra_paths ?? [])]);
+  await supabase.from("receipts").update({ storage_path: null, extra_paths: [] }).eq("id", receipt.id);
 }
 
 /** Lists page: the next batch of past trips while scrolling (see lib/lists.ts). */

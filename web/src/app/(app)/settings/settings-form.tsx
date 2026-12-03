@@ -14,13 +14,15 @@ function Saved({ state }: { state: FormState }) {
 }
 
 /** Settings → Household: name (shared households only) and keeping receipt photos. */
-export function HouseholdForm({ householdName, keepImages, storedImages, personal }: {
+export function HouseholdForm({ householdName, keepImages, storedImages, personal, freeGb = 1 }: {
   householdName: string; keepImages: boolean; storedImages: number;
+  /** free photo storage: 10 GB on Cloudflare R2, 1 GB on Supabase */
+  freeGb?: number;
   /** a personal space has no shared name to edit */
   personal?: boolean;
 }) {
   const [state, action, pending] = useActionState(updateHousehold, undefined);
-  // ~250 KB per compressed receipt against Supabase's 1 GB free storage
+  // ~250 KB per compressed receipt against the free photo storage
   const usedMb = Math.round(storedImages * 0.25);
   return (
     <form action={action} className="bg-card space-y-5 rounded-xl border p-4">
@@ -35,7 +37,7 @@ export function HouseholdForm({ householdName, keepImages, storedImages, persona
           <span className="block font-medium">Keep receipt photos</span>
           <span className="text-muted-foreground mt-1 block text-sm leading-snug">
             When off, the photo is deleted after you confirm a receipt; items and prices are kept.
-            {storedImages > 0 && ` ${storedImages} stored (~${usedMb} MB of 1 GB).`}
+            {storedImages > 0 && ` ${storedImages} stored (~${usedMb} MB of ${freeGb} GB).`}
           </span>
         </Label>
         <Switch id="keep_receipt_images" name="keep_receipt_images" defaultChecked={keepImages} className="mt-0.5" />
