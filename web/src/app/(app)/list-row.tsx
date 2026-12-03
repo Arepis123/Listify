@@ -29,7 +29,7 @@ export function ListRow({ list }: { list: ListSummary }) {
         <p className="text-muted-foreground mt-0.5 text-sm">
           {list.status === "done"
             ? [shortDate(list.completed_at ?? list.created_at), list.store_name].filter(Boolean).join(" · ")
-            : `${done} of ${total} items`}
+            : `${done} of ${total} items${list.store_name ? ` · ${list.store_name}` : ""}`}
         </p>
       </div>
       {spent > 0 && <span className="font-medium tabular-nums">{money(spent)}</span>}

@@ -9,11 +9,11 @@ import { Input } from "@/components/ui/input";
  * Search the household's lists by title. Results update a moment after typing stops; the search
  * lives in the address (/?q=…) so Back returns to it.
  */
-export function ListSearch({ initial, autoFocus, clearOnUnmount }: {
+export function ListSearch({ initial, autoFocus, hideClear }: {
   initial: string;
   autoFocus?: boolean;
-  /** when the field is closed: show all lists again */
-  clearOnUnmount?: boolean;
+  /** no clear button inside the field (the Lists header's close button clears instead) */
+  hideClear?: boolean;
 }) {
   const router = useRouter();
   const [value, setValue] = useState(initial);
@@ -35,12 +35,8 @@ export function ListSearch({ initial, autoFocus, clearOnUnmount }: {
     timer.current = setTimeout(() => go(q), 300);
   }
 
-  // closing the field: drop a pending search, and show all lists again if one was active
-  useEffect(() => () => {
-    if (timer.current) clearTimeout(timer.current);
-    if (clearOnUnmount && new URLSearchParams(window.location.search).get("q")) router.replace("/", { scroll: false });
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, []);
+  // closing the field: a search still waiting to be sent is dropped
+  useEffect(() => () => { if (timer.current) clearTimeout(timer.current); }, []);
 
   return (
     <form role="search" className="relative" onSubmit={(e) => { e.preventDefault(); if (timer.current) clearTimeout(timer.current); go(value); }}>
@@ -50,7 +46,7 @@ export function ListSearch({ initial, autoFocus, clearOnUnmount }: {
         className="pr-9 pl-9 [&::-webkit-search-cancel-button]:hidden" />
       {pending ? (
         <Loader2 className="text-muted-foreground absolute top-1/2 right-3 size-4 -translate-y-1/2 animate-spin" />
-      ) : value && !clearOnUnmount && ( // in the Lists header, its X closes and clears instead
+      ) : value && !hideClear && (
         <button type="button" aria-label="Clear search" onClick={() => { setValue(""); if (timer.current) clearTimeout(timer.current); go(""); }}
           className="text-muted-foreground hover:text-foreground absolute inset-y-0 right-0 flex w-9 items-center justify-center">
           <X className="size-4" />

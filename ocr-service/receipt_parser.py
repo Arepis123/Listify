@@ -6,6 +6,7 @@ Tuned for Malaysian receipts (RM, SST, rounding adjustment, English/Malay).
 from __future__ import annotations
 
 import re
+from difflib import SequenceMatcher
 from dataclasses import dataclass, field, asdict
 from datetime import date
 from statistics import median
@@ -191,6 +192,7 @@ class ReceiptLine:
 @dataclass
 class ParsedReceipt:
     store_name: Optional[str] = None
+    header: List[str] = field(default_factory=list)
     purchased_at: Optional[str] = None
     total: Optional[float] = None
     lines: List[ReceiptLine] = field(default_factory=list)
@@ -223,11 +225,69 @@ def _find_date(rows: List[str]) -> Optional[str]:
     return None
 
 
+# How many lines at the top of a receipt can hold the store's name (logo text, company, branch).
+HEADER_ROWS = 8
+
+# Top-of-receipt lines that are never the store: address, phone, tax / company numbers, titles.
+_NOT_STORE = re.compile(
+    r"\b(lot|jalan|jln|taman|tmn|lorong|lrg|persiaran|psn|bandar|bdr|kampung|kg|seksyen|section|"
+    r"no\.|level|aras|tingkat|blok|block|tel|telefon|phone|fax|hp|gst|sst|tin|reg|co\.?\s*no|"
+    r"company\s*no|roc|tax\s+invoice|invoice|receipt|resit|cashier|kaunter|counter|welcome|"
+    r"selamat|www\.|https?:|@|\.com)\b"
+    r"|\d{2,}-\d{3,}",  # phone numbers: 03-1234 5678
+    re.IGNORECASE,
+)
+# a company number printed after the name: "JIMART SDN BHD (123456-A)", "(201801012345)"
+_REG_NO = re.compile(r"\(\s*\d[\d\s-]*[A-Z]?\s*\)", re.IGNORECASE)
+
+
+# column titles above the items ("QTY DESCRIPTION AMOUNT"): never a store's name
+_COLUMN_WORDS = {"qty", "kuantiti", "kuantity", "description", "desc", "item", "items", "price", "harga",
+                 "amount", "amt", "jumlah", "rm", "unit", "perkara", "barang", "total", "no", "sku", "code"}
+
+
+def _is_column_titles(row: str) -> bool:
+    words = re.findall(r"[a-z]+", row.lower())
+    return bool(words) and all(w in _COLUMN_WORDS for w in words)
+
+
+def _header_rows(rows: List[str]) -> List[str]:
+    """The lines above the first priced item (at most HEADER_ROWS): where the store's name is.
+    On a photo cut off at the top this can be empty, or start with an item: a line followed by a
+    price row with no name of its own ("BAWANG MERAH" / "0.385 KG X 5.99 2.31") is that item's
+    name, not the store's."""
+    out = []
+    for row in rows[:HEADER_ROWS]:
+        text = row.strip()
+        if _TRAILING_PRICE.match(text) or _QTY.search(text):
+            qm = _QTY.search(text)
+            pm = _TRAILING_PRICE.match(text)
+            before = text[: qm.start()] if qm else (pm.group("body") if pm else text)
+            if out and not re.search(r"[A-Za-z]{2,}", before.replace("RM", "")):
+                out.pop()  # the line above was this row's item name
+            break
+        if not _is_column_titles(text):
+            out.append(row)
+    return out
+
+
+def _store_candidate(row: str) -> Optional[str]:
+    """The line without a company number, if it can be a store's name (else None)."""
+    text = _REG_NO.sub("", row).strip()
+    letters = sum(ch.isalpha() for ch in text)
+    if letters >= 3 and not re.search(r"\d{5,}", text) and not _DATE_RES[0][0].search(text) \
+            and not _NOT_STORE.search(text):
+        return text[:80]
+    return None
+
+
 def _find_store(rows: List[str]) -> Optional[str]:
-    for row in rows[:5]:
-        letters = sum(ch.isalpha() for ch in row)
-        if letters >= 3 and not re.search(r"\d{5,}", row) and not _DATE_RES[0][0].search(row):
-            return row.strip()[:80]
+    """The first line near the top that looks like a name, not an address / phone / tax line.
+    Returned as printed; the web app tidies it and matches it to the household's stores."""
+    for row in _header_rows(rows):
+        name = _store_candidate(row)
+        if name:
+            return name
     return None
 
 
@@ -245,6 +305,8 @@ def _weighed(qty: float, unit: Optional[str], unit_price: float) -> Tuple[float,
 def parse_rows(rows: List[str]) -> ParsedReceipt:
     out = ParsedReceipt(raw_text="\n".join(rows))
     out.store_name = _find_store(rows)
+    # the top lines as printed, so the app can recognise a store it knows anywhere in the header
+    out.header = [n for n in (_store_candidate(r) for r in _header_rows(rows)) if n]
     out.purchased_at = _find_date(rows)
 
     pending_qty: Optional[Tuple[float, float, Optional[str]]] = None  # qty line seen before its item
@@ -342,3 +404,56 @@ def parse_rows(rows: List[str]) -> ParsedReceipt:
 
 def parse_boxes(boxes: Iterable[Box]) -> ParsedReceipt:
     return parse_rows(group_rows(boxes))
+
+
+# ---------------------------------------------------------------- long receipts in parts
+
+def _norm(row: str) -> str:
+    return re.sub(r"[^A-Z0-9]", "", row.upper())
+
+
+def _same_row(a: str, b: str) -> bool:
+    """The same printed line, read twice (once per photo): tolerate small OCR differences."""
+    na, nb = _norm(a), _norm(b)
+    if not na or not nb:
+        return False
+    return na == nb or (min(len(na), len(nb)) >= 6 and SequenceMatcher(None, na, nb).ratio() >= 0.85)
+
+
+def _distinctive(row: str) -> bool:
+    """A single overlapping line is only trusted if it can't easily occur twice."""
+    return len(_norm(row)) >= 10 and bool(re.search(MONEY, row))
+
+
+def _overlap(a: List[str], b: List[str]) -> int:
+    """How many lines at the end of a are repeated at the start of b."""
+    for k in range(min(len(a), len(b), 20), 0, -1):
+        if all(_same_row(a[len(a) - k + i], b[i]) for i in range(k)) and (k >= 2 or _distinctive(b[0])):
+            return k
+    return 0
+
+
+def join_parts(parts: List[List[str]]) -> List[str]:
+    """Rows of a long receipt photographed in parts (top to bottom), as one receipt: the lines
+    both photos show where they overlap are kept once. A line cut in half at a photo's edge may be
+    skipped to find the overlap. Without an overlap, the parts simply follow each other."""
+    rows: List[str] = []
+    for part in parts:
+        if not rows:
+            rows = list(part)
+            continue
+        best = (0, 0, 0)  # (overlap, lines dropped from the end of rows, from the start of part)
+        for cut_a in (0, 1):
+            for cut_b in (0, 1):
+                if cut_a >= len(rows) or cut_b >= len(part):
+                    continue
+                k = _overlap(rows[: len(rows) - cut_a], part[cut_b:])
+                if k > best[0]:
+                    best = (k, cut_a, cut_b)
+        k, cut_a, cut_b = best
+        if k:
+            rows = rows[: len(rows) - cut_a] + part[cut_b + k:]
+        else:
+            rows = rows + list(part)
+    return rows
+

@@ -5,7 +5,7 @@ export default function NotificationsPage() {
   return (
     <Subpage>
       <SubpageHeader title="Notifications"
-        description="A receipt takes a few minutes to read. Get notified on this device when it's ready to review, or if it couldn't be read. Covers everyone's receipts in this household." />
+        description="Choose what this device is told about. You're never notified about your own changes." />
       <NotificationsDetail />
     </Subpage>
   );

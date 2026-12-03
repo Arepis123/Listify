@@ -6,6 +6,8 @@ import { createClient } from "@/lib/supabase/server";
 import { requireHousehold, setActiveHousehold } from "@/lib/household";
 import { defaultListBase, uniqueListName } from "@/lib/list-name";
 import { pastTrips } from "@/lib/lists";
+import { listMessage, notifyHousehold } from "@/lib/push";
+import { createAdminClient } from "@/lib/supabase/admin";
 import type { Category, List } from "@/lib/types";
 import { itemKey } from "@/lib/item-names";
 import { guessCategoryFor } from "@/lib/categories";
@@ -139,11 +141,11 @@ export async function signOut() {
 // ---------- lists ----------
 
 /**
- * Lists page → + → New list: "Groceries 3 Dec 26" (or "… - 2" when this household already has
- * one by that name), renamable from its menu. Returns the new list's id for the page to open;
+ * Lists page → + → New list: the name given, or "Groceries 3 Dec 26" (or "… - 2" when this
+ * household already has one by that name), and the store it's for (optional). Returns the new list's id for the page to open;
  * no redirect() here, since that's delivered as a thrown error the caller would take for a failure.
  */
-export async function createList(title = ""): Promise<{ id: string } | { error: string }> {
+export async function createList(title = "", store = ""): Promise<{ id: string } | { error: string }> {
   const { supabase, household } = await requireHousehold();
   let name = title.trim().slice(0, 120);
   if (!name) {
@@ -153,7 +155,7 @@ export async function createList(title = ""): Promise<{ id: string } | { error: 
     name = uniqueListName(base, (same ?? []).map((l) => l.title as string));
   }
   const { data, error } = await supabase.from("lists")
-    .insert({ household_id: household.id, title: name })
+    .insert({ household_id: household.id, title: name, store_name: store.trim().slice(0, 40) || null })
     .select("id").single();
   if (error) return { error: error.message };
   revalidatePath("/");
@@ -165,7 +167,7 @@ export async function createList(title = ""): Promise<{ id: string } | { error: 
  * unticked and in planning mode. A trip with nothing ticked copies every item instead.
  */
 export async function duplicateList(listId: string): Promise<{ id: string } | { error: string }> {
-  const { supabase, household } = await requireHousehold();
+  const { supabase, household, userId } = await requireHousehold();
   const [{ data: list }, { data: items }] = await Promise.all([
     supabase.from("lists").select("title").eq("id", listId).eq("household_id", household.id).maybeSingle(),
     supabase.from("list_items").select("name, quantity, unit, note, category_id, checked")
@@ -194,6 +196,12 @@ export async function duplicateList(listId: string): Promise<{ id: string } | { 
     }
   }
   revalidatePath("/");
+  // tell the rest of the household (best effort)
+  const { data: me } = await supabase.from("household_members").select("display_name")
+    .eq("household_id", household.id).eq("user_id", userId).maybeSingle();
+  const msg = listMessage({ id: data.id, title: `${list.title} (copy)`.slice(0, 120) }, (me?.display_name as string | undefined) ?? "",
+    { created: true, added: copy.map((i) => i.name as string), edited: [], removed: [] });
+  if (msg) await notifyHousehold(createAdminClient(), household.id, msg, { kind: "lists", exceptUserId: userId });
   // no redirect() here: it's delivered as a thrown error, which the caller would take for a failure
   return { id: data.id };
 }

@@ -1,5 +1,5 @@
 """Run: python -m pytest  (or simply: python test_parser.py)"""
-from receipt_parser import group_rows, parse_rows
+from receipt_parser import group_rows, join_parts, parse_rows
 
 
 def _box(x0, y0, x1, y1, text):
@@ -155,6 +155,71 @@ def test_weighed_items_keep_kg():
         ("DUTCH LADY FULL CRM 1L", 2.0, 7.49, 14.98, None),
         ("BAWANG PUTIH", 1.0, None, 2.30, None),  # no weight printed: priced per item
     ], got
+
+
+def test_store_line_skips_address_phone_and_tax_lines():
+    # logo printed as an image: the first text lines are company / address / phone
+    rows = [
+        "JIMART SUPERMARKET SDN BHD (123456-A)",
+        "LOT 12, JALAN MERDEKA",
+        "TAMAN MAJU, 43000 KAJANG",
+        "TEL: 03-8736 1234",
+        "SST ID: W10-1808-32000123",
+        "TAX INVOICE",
+        "ROTI 4.20",
+        "TOTAL 4.20",
+    ]
+    r = parse_rows(rows)
+    # the company number is dropped, the name kept; address, phone, tax lines are passed over
+    assert r.store_name == "JIMART SUPERMARKET SDN BHD", r.store_name
+    assert r.header == ["JIMART SUPERMARKET SDN BHD"], r.header  # stops before the first item
+    # an address first is passed over for the name below it
+    r = parse_rows(["NO. 5, JALAN SS2/24", "Mydin Mohamed Holdings", "Tel 03-1234 5678", "MILO 1KG 22.90", "TOTAL 22.90"])
+    assert r.store_name == "Mydin Mohamed Holdings", r.store_name
+
+
+def test_photo_cut_off_at_the_top_has_no_store():
+    # no store printed in what was photographed: never take an item or the column titles for it
+    for rows in (
+        ["GARDENIA ORIGINAL 400G 4.20", "TELUR GRED A 30S 14.50", "TOTAL 18.70"],
+        ["BAWANG MERAH", "0.385 KG X 5.99 2.31", "ROTI 4.20", "TOTAL 6.51"],
+        ["QTY DESCRIPTION AMOUNT", "ROTI 4.20", "TOTAL 4.20"],
+        ["DETERGENT DYNAMO 2.7KG", "28.90 S", "TOTAL 28.90"],
+    ):
+        r = parse_rows(rows)
+        assert r.store_name is None and r.header == [], (rows[0], r.store_name, r.header)
+        assert r.lines, rows[0]  # the items are still read
+    # a real header still works when the first item is a 2-line one
+    r = parse_rows(["MYDIN", "Tel 03-1234 5678", "BAWANG MERAH", "0.385 KG X 5.99 2.31", "TOTAL 2.31"])
+    assert r.store_name == "MYDIN" and r.header == ["MYDIN"], (r.store_name, r.header)
+
+
+def test_long_receipt_in_two_overlapping_photos():
+    whole = [
+        "LOTUS'S", "Date: 28/11/2026 18:42",
+        "GARDENIA ORIGINAL 400G 4.20", "TELUR GRED A 30S 14.50", "DUTCH LADY FULL CRM 1L 2 X 7.49 14.98",
+        "BANANA", "0.532 KG X 6.90 3.67", "MILO 1KG 22.90", "MAGGI KARI 5S 5.80", "SUGAR 1KG 2.85",
+        "TOTAL 68.90",
+    ]
+    # two photos sharing three lines; the second reads one of them slightly differently
+    top = whole[:8]
+    bottom = ["DUTCH LADY FULL CRM 1L 2 X 7.49 14.98", "BANANA", "0.532 KG X 6.90 3.67", "MIL0 1KG 22.90",
+              "MAGGI KARI 5S 5.80", "SUGAR 1KG 2.85", "TOTAL 68.90"]
+    joined = join_parts([top, bottom])
+    assert joined == whole, joined
+    r = parse_rows(joined)
+    assert r.store_name == "LOTUS'S" and r.total == 68.90
+    assert abs(sum(l.line_total for l in r.lines) - 68.90) < 0.01, [(l.raw_name, l.line_total) for l in r.lines]
+
+    # a line sliced in half at the bottom edge of the first photo is skipped
+    assert join_parts([top + ["MILO 1K"], bottom[1:]]) == whole
+
+    # no overlap at all (photos taken edge to edge): one after the other
+    assert join_parts([whole[:5], whole[5:]]) == whole
+    # a short, common line isn't taken for an overlap on its own
+    assert join_parts([["A 2.90", "1 X 2.90"], ["1 X 2.90", "B 3.10"]]) == ["A 2.90", "1 X 2.90", "1 X 2.90", "B 3.10"]
+    # three parts
+    assert join_parts([whole[:5], whole[3:9], whole[7:]]) == whole
 
 
 if __name__ == "__main__":

@@ -9,7 +9,7 @@ import { money, qty as fmtQty } from "@/lib/format";
 import type { Category, List, ListItem, Receipt } from "@/lib/types";
 import { UNCATEGORISED, guessCategoryFor } from "@/lib/categories";
 import { deleteList, duplicateList } from "../../../actions";
-import { Check, ChevronLeft, CloudOff, Copy, Minus, MoreHorizontal, Pencil, Plus, RotateCcw, Tag, Trash2, X } from "lucide-react";
+import { Check, ChevronLeft, CloudOff, Copy, Minus, MoreHorizontal, Pencil, Plus, RotateCcw, Store, Tag, Trash2, X } from "lucide-react";
 import {
   Dialog, DialogClose, DialogContent, DialogFooter, DialogHeader, DialogTitle,
 } from "@/components/ui/dialog";
@@ -28,6 +28,8 @@ import { LIST_SIZE_STYLES, type ListSize } from "@/lib/list-size";
 import { keepOcrAwake, pingOcr } from "@/lib/ocr-wake";
 import { type Known, itemKey } from "@/lib/item-names";
 import { AddItemField } from "./add-item-field";
+import { StorePicker } from "@/components/store-picker";
+import { useListActivity } from "./use-list-activity";
 import {
   type PendingTicks, type Tick, isNetworkFailure, loadPending, sameTick, savePending, withPending,
 } from "@/lib/offline-ticks";
@@ -48,6 +50,8 @@ interface Props {
   /** frequently bought names (quick-add chips are switched off for now) */
   /** names the household already uses, most used first (suggested while typing) */
   known: Known[];
+  /** stores used before, for "Change store" */
+  stores: string[];
   /** shopping row size, from Settings (per device) */
   listSize: ListSize;
   /** lower-cased item name -> category id this household used last time */
@@ -92,14 +96,18 @@ function hasAmount(raw: string): boolean {
 
 interface Section { key: string; title: string; items: ListItem[] }
 
-export function ListView({ initialList, initialItems, receipt, known, knownCategories, categories, userId, memberNames, listSize }: Props) {
+export function ListView({ initialList, initialItems, receipt, known, stores, knownCategories, categories, userId, memberNames, listSize }: Props) {
   const supabase = createClient();
   const router = useRouter();
   const [list, setList] = useState(initialList);
   const [items, setItems] = useState(initialItems);
+  // tells the rest of the household what changed (batched; ticks aren't reported)
+  const report = useListActivity(initialList.id, initialList.created_at, initialItems.length);
   const [entry, setEntry] = useState("");
   const [confirmDelete, setConfirmDelete] = useState(false);
   const [renaming, setRenaming] = useState(false);
+  const [choosingStore, setChoosingStore] = useState(false);
+  const [storeDraft, setStoreDraft] = useState("");
   const [, startTransition] = useTransition();
   // stays pending until the new list has opened; then the "Duplicating…" toast goes
   const [duplicating, startDuplicate] = useTransition();
@@ -283,6 +291,7 @@ export function ListView({ initialList, initialItems, receipt, known, knownCateg
     const { error } = await supabase.from("list_items")
       .insert({ id, list_id, household_id, name, quantity, unit, position, category_id });
     if (error) fail(`Couldn't add "${name}"`, () => setItems((cur) => cur.filter((i) => i.id !== temp.id)));
+    else report("added", name);
   }
 
   /**
@@ -313,6 +322,7 @@ export function ListView({ initialList, initialItems, receipt, known, knownCateg
     const { error } = await supabase.from("list_items").update(patch).eq("id", item.id);
     if (error) fail("Couldn't save — check your connection", () =>
       setItems((cur) => cur.map((i) => (i.id === item.id ? item : i))));
+    else if ("name" in patch || "quantity" in patch) report("edited", patch.name ?? item.name);
   }
 
   function renameItem(item: ListItem, raw: string) {
@@ -401,6 +411,7 @@ export function ListView({ initialList, initialItems, receipt, known, knownCateg
     setItems((cur) => cur.filter((i) => i.id !== item.id));
     const { error } = await supabase.from("list_items").delete().eq("id", item.id);
     if (error) return fail("Couldn't delete", () => setItems((cur) => [...cur, item]));
+    report("removed", item.name);
     // a swipe is easy to do by accident, so offer a quick way back
     toast(`Removed "${item.name}"`, { action: { label: "Undo", onClick: () => restoreItem(item) } });
   }
@@ -412,6 +423,7 @@ export function ListView({ initialList, initialItems, receipt, known, knownCateg
     const { error } = await supabase.from("list_items").insert({ id, list_id, household_id, name, quantity, unit,
       note, category_id, position, checked, checked_by, checked_at, unit_price, line_total });
     if (error) fail(`Couldn't restore "${name}"`, () => setItems((cur) => cur.filter((i) => i.id !== id)));
+    else report("added", name);
   }
 
   async function setStatus(status: List["status"]) {
@@ -423,6 +435,17 @@ export function ListView({ initialList, initialItems, receipt, known, knownCateg
     setList({ ...list, ...patch });
     const { error } = await supabase.from("lists").update(patch).eq("id", list.id);
     if (error) fail("Couldn't update list", () => setList(prev));
+    else startTransition(() => router.refresh());
+  }
+
+  async function changeStore(raw: string) {
+    const store_name = raw.trim().slice(0, 40) || null;
+    setChoosingStore(false);
+    if (store_name === (list.store_name ?? null)) return;
+    const prev = list;
+    setList({ ...list, store_name });
+    const { error } = await supabase.from("lists").update({ store_name }).eq("id", list.id);
+    if (error) fail("Couldn't change the store", () => setList(prev));
     else startTransition(() => router.refresh());
   }
 
@@ -459,6 +482,7 @@ export function ListView({ initialList, initialItems, receipt, known, knownCateg
           <p className="text-muted-foreground text-sm">
             {mode === "planning" && `${items.length} item${items.length === 1 ? "" : "s"} · ${pastTrip ? "Editing past trip" : "Planning"}`}
             {mode === "shopping" && `${checkedCount} of ${items.length} in trolley`}
+            {mode !== "done" && list.store_name && ` · ${list.store_name}`}
             {mode === "done" && (spent > 0 ? `Spent ${money(spent)}${list.store_name ? ` at ${list.store_name}` : ""}` : "Shopping done")}
           </p>
         </div>
@@ -468,6 +492,11 @@ export function ListView({ initialList, initialItems, receipt, known, knownCateg
           </DropdownMenuTrigger>
           <DropdownMenuContent align="end" className="w-48">
             <DropdownMenuItem onSelect={() => setRenaming(true)}><Pencil /> Rename list</DropdownMenuItem>
+            {mode !== "done" && (
+              <DropdownMenuItem onSelect={() => { setStoreDraft(list.store_name ?? ""); setChoosingStore(true); }}>
+                <Store /> {list.store_name ? "Change store" : "Choose store"}
+              </DropdownMenuItem>
+            )}
             {mode !== "planning" && (
               <DropdownMenuItem onSelect={() => setStatus("planning")}><RotateCcw /> Back to planning</DropdownMenuItem>
             )}
@@ -499,6 +528,20 @@ export function ListView({ initialList, initialItems, receipt, known, knownCateg
               className="space-y-4">
               <Input name="title" defaultValue={list.title} maxLength={120} required autoFocus
                 aria-label="List name" enterKeyHint="done" onFocus={(e) => e.currentTarget.select()} />
+              <DialogFooter>
+                <DialogClose asChild><Button type="button" variant="outline">Cancel</Button></DialogClose>
+                <Button>Save</Button>
+              </DialogFooter>
+            </form>
+          </DialogContent>
+        </Dialog>
+        <Dialog open={choosingStore} onOpenChange={setChoosingStore}>
+          <DialogContent className="sm:max-w-sm">
+            <DialogHeader>
+              <DialogTitle>Which store?</DialogTitle>
+            </DialogHeader>
+            <form onSubmit={(e) => { e.preventDefault(); changeStore(storeDraft); }} className="space-y-4">
+              <StorePicker id="list-store" value={storeDraft} onChange={setStoreDraft} stores={stores} />
               <DialogFooter>
                 <DialogClose asChild><Button type="button" variant="outline">Cancel</Button></DialogClose>
                 <Button>Save</Button>

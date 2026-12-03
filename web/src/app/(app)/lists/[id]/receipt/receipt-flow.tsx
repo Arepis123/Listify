@@ -10,12 +10,13 @@ import { money, qty as fmtQty, shortDate } from "@/lib/format";
 import type { List, ListItem, Receipt, ReceiptLine } from "@/lib/types";
 import { formatWeight, parseWeight, perKg } from "@/lib/weight";
 import { type Known, itemKey } from "@/lib/item-names";
+import { storeKey } from "@/lib/store-names";
 import { NameSuggestInput } from "@/components/name-suggest-input";
 import { DatePicker } from "@/components/date-picker";
 import { Field, FieldLabel } from "@/components/ui/field";
-import { type PushState, enablePush, pushState } from "@/lib/push-client";
+import { type PushPrefs, type PushState, getPrefs, pushState, setPrefs } from "@/lib/push-client";
 import { categoriseReceiptItems, startTripFromReceipt } from "../../../../actions";
-import { AlertTriangle, Bell, BellRing, Camera, CheckCircle2, ChevronLeft, Hourglass, ImageIcon, Loader2, RefreshCw, Weight } from "lucide-react";
+import { AlertTriangle, Bell, BellRing, Camera, CheckCircle2, ChevronLeft, Hourglass, ImageIcon, Loader2, Plus, RefreshCw, ScanLine, Weight, X } from "lucide-react";
 import { toast } from "sonner";
 import type { RealtimePostgresChangesPayload } from "@supabase/supabase-js";
 import { Alert, AlertDescription } from "@/components/ui/alert";
@@ -34,7 +35,8 @@ interface Props {
   items: ListItem[];
   initialReceipt: Receipt | null;
   initialLines: ReceiptLine[];
-  imageUrl: string | null;
+  /** the receipt's photos, top to bottom (signed links) */
+  imageUrls: string[];
   keepImages: boolean;
   /** itemKey()s of items this household has bought by weight before */
   weighedNames: string[];
@@ -72,7 +74,7 @@ function minutesSince(iso: string | null, now: number): number {
   return iso ? Math.max(0, Math.floor((now - new Date(iso).getTime()) / 60000)) : 0;
 }
 
-export function ReceiptFlow({ list: initialList, items, initialReceipt, initialLines, imageUrl, keepImages, weighedNames, known }: Props) {
+export function ReceiptFlow({ list: initialList, items, initialReceipt, initialLines, imageUrls, keepImages, weighedNames, known }: Props) {
   const [list, setList] = useState(initialList);
   // set when this screen created the trip: once the receipt is being read, move to the trip's own
   // receipt page so a refresh (or reopening the app) finds it
@@ -84,6 +86,8 @@ export function ReceiptFlow({ list: initialList, items, initialReceipt, initialL
   const [waited, setWaited] = useState(0);
   const [error, setError] = useState<string | null>(initialReceipt?.status === "failed" ? initialReceipt.error : null);
   const [preview, setPreview] = useState<string | null>(null);
+  // photos picked but not sent yet: a long receipt can be taken in parts, top to bottom
+  const [parts, setParts] = useState<{ file: File; url: string }[]>([]);
   const [now, setNow] = useState(() => Date.now());
 
   // server data is the source of truth after router.refresh()
@@ -167,12 +171,28 @@ export function ReceiptFlow({ list: initialList, items, initialReceipt, initialL
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [initialReceipt]);
 
-  async function onFile(file: File) {
+  function addPart(file: File) {
     setError(null);
-    setPreview(URL.createObjectURL(file));
+    setParts((cur) => (cur.length >= MAX_PARTS ? cur : [...cur, { file, url: URL.createObjectURL(file) }]));
+  }
+
+  function removePart(i: number) {
+    setParts((cur) => {
+      URL.revokeObjectURL(cur[i].url);
+      return cur.filter((_, j) => j !== i);
+    });
+  }
+
+  /** Upload the picked photo(s) (top to bottom) and hand them to the reader as one receipt. */
+  async function sendParts() {
+    const picked = parts;
+    if (!picked.length) return;
+    setError(null);
+    setPreview(picked[0].url);
     try {
       setPhase("compressing");
-      const blob = await compressReceipt(file);
+      const blobs = [];
+      for (const p of picked) blobs.push(await compressReceipt(p.file));
 
       setPhase("uploading");
       let trip = list;
@@ -193,19 +213,26 @@ export function ReceiptFlow({ list: initialList, items, initialReceipt, initialL
         if (error) throw error;
         r = data as Receipt;
       }
-      const path = `${trip.household_id}/${r.id}.jpg`;
-      const { error: upErr } = await supabase.storage
-        .from("receipts")
-        .upload(path, blob, { contentType: "image/jpeg", upsert: true });
-      if (upErr) throw upErr;
+      // part 1 keeps the usual name; parts 2.. get -2, -3, …
+      const paths = blobs.map((_, i) => `${trip.household_id}/${r.id}${i === 0 ? "" : `-${i + 1}`}.jpg`);
+      for (let i = 0; i < blobs.length; i++) {
+        const { error: upErr } = await supabase.storage
+          .from("receipts")
+          .upload(paths[i], blobs[i], { contentType: "image/jpeg", upsert: true });
+        if (upErr) throw upErr;
+      }
+      // fewer parts than last time: the leftover photos go
+      const stale = (r.extra_paths ?? []).filter((p) => !paths.includes(p));
+      if (stale.length) await supabase.storage.from("receipts").remove(stale);
       const { data: updated, error: updErr } = await supabase
         .from("receipts")
-        .update({ storage_path: path, status: "uploaded", error: null, ocr_queued_at: null })
+        .update({ storage_path: paths[0], extra_paths: paths.slice(1), status: "uploaded", error: null, ocr_queued_at: null })
         .eq("id", r.id)
         .select("*")
         .single();
       if (updErr) throw updErr;
       setReceipt(updated as Receipt);
+      setParts([]);
       resumed.current = true;
       await scan(r.id);
     } catch (e) {
@@ -215,7 +242,8 @@ export function ReceiptFlow({ list: initialList, items, initialReceipt, initialL
   }
 
   const busy = phase !== "idle";
-  const showReview = !busy && receipt && (receipt.status === "review" || receipt.status === "confirmed") && initialLines.length > 0;
+  const picking = !busy && parts.length > 0;
+  const showReview = !busy && !picking && receipt && (receipt.status === "review" || receipt.status === "confirmed") && initialLines.length > 0;
   const waitedMin = minutesSince(receipt?.ocr_queued_at ?? null, now);
   const stuck = processing && receipt?.ocr_queued_at != null && now - new Date(receipt.ocr_queued_at).getTime() > STUCK_AFTER_MS;
 
@@ -282,8 +310,12 @@ export function ReceiptFlow({ list: initialList, items, initialReceipt, initialL
         </Alert>
       )}
 
-      {!busy && !processing && !showReview && (
-        <Uploader onFile={onFile} hasImage={Boolean(receipt?.storage_path)} />
+      {picking && (
+        <PartsPicker parts={parts} onAdd={addPart} onRemove={removePart} onSend={sendParts} />
+      )}
+
+      {!busy && !picking && !processing && !showReview && (
+        <Uploader onFile={addPart} hasImage={Boolean(receipt?.storage_path)} />
       )}
 
       {showReview && receipt && (
@@ -292,12 +324,13 @@ export function ReceiptFlow({ list: initialList, items, initialReceipt, initialL
           receipt={receipt}
           initialLines={initialLines}
           items={items}
-          imageUrl={imageUrl}
+          imageUrls={imageUrls}
           keepImages={keepImages}
           weighedNames={weighedNames}
           known={known}
+          plannedStore={list?.store_name ?? null}
           onRescan={() => scan(receipt.id)}
-          onReplace={onFile}
+          onReplace={addPart}
         />
       )}
     </main>
@@ -310,24 +343,35 @@ export function ReceiptFlow({ list: initialList, items, initialReceipt, initialL
  */
 function NotifyMe() {
   const [state, setState] = useState<PushState | null>(null);
+  const [prefs, setLocal] = useState<PushPrefs | null>(null);
   const [busy, setBusy] = useState(false);
-  useEffect(() => { pushState().then(setState); }, []);
+  useEffect(() => {
+    (async () => {
+      const s = await pushState();
+      setLocal(s === "on" ? await getPrefs() : null);
+      setState(s);
+    })();
+  }, []);
 
-  if (state === "on") {
+  if (state === "on" && prefs?.receipts) {
     return (
       <p className="text-muted-foreground flex items-center gap-1.5 text-sm">
         <BellRing className="size-4" /> You&apos;ll get a notification when it&apos;s ready.
       </p>
     );
   }
-  if (state !== "off") return null;
+  // hidden where it can't work: a Safari tab on iPhone, blocked, unsupported browser
+  if (state !== "off" && state !== "on") return null;
   return (
     <Button variant="outline" disabled={busy} onClick={async () => {
       setBusy(true);
       try {
-        const next = await enablePush();
-        setState(next);
-        if (next === "denied") toast.error("Notifications are blocked. You can allow them in your phone's Settings.");
+        // receipts only: list notifications stay as they were (Settings → Notifications)
+        const next = { receipts: true, lists: prefs?.lists ?? false };
+        const s = await setPrefs(next);
+        setState(s);
+        setLocal(s === "on" ? next : null);
+        if (s === "denied") toast.error("Notifications are blocked. You can allow them in your phone's Settings.");
       } catch (e) {
         toast.error(`Couldn't turn on notifications: ${e instanceof Error ? e.message : String(e)}`);
       } finally {
@@ -354,6 +398,58 @@ function FileButton({ children, onFile, capture, variant = "default", size = "lg
   );
 }
 
+/** Up to this many photos for one long receipt (matches the reader and the database). */
+const MAX_PARTS = 4;
+
+/**
+ * The photo(s) picked, before reading. A receipt too long for one clear photo is taken in
+ * parts, top to bottom, each overlapping the last by a few lines; they're read as one receipt.
+ */
+function PartsPicker({ parts, onAdd, onRemove, onSend }: {
+  parts: { file: File; url: string }[];
+  onAdd: (f: File) => void;
+  onRemove: (i: number) => void;
+  onSend: () => void;
+}) {
+  return (
+    <Card>
+      <CardContent className="space-y-4">
+        <div>
+          <p className="font-medium">{parts.length > 1 ? `${parts.length} photos of one receipt` : "Your receipt photo"}</p>
+          <p className="text-muted-foreground mt-0.5 text-sm">
+            Receipt too long for one clear photo? Add the next part, top to bottom, overlapping the last photo by a few lines.
+          </p>
+        </div>
+        <ol className="grid grid-cols-2 gap-2">
+          {parts.map((p, i) => (
+            <li key={p.url} className="bg-muted relative aspect-[3/4] overflow-hidden rounded-lg border">
+              {/* eslint-disable-next-line @next/next/no-img-element */}
+              <img src={p.url} alt={`Part ${i + 1}`} className="size-full object-cover object-top" />
+              {parts.length > 1 && (
+                <span className="bg-background/90 absolute bottom-1.5 left-1.5 rounded-md px-1.5 py-0.5 text-xs font-medium">
+                  Part {i + 1}
+                </span>
+              )}
+              <button type="button" aria-label={`Remove part ${i + 1}`} onClick={() => onRemove(i)}
+                className="bg-background/90 absolute top-1.5 right-1.5 flex size-8 items-center justify-center rounded-full border">
+                <X className="size-4" />
+              </button>
+            </li>
+          ))}
+        </ol>
+        <div className="grid gap-2">
+          <Button size="lg" onClick={onSend}>
+            <ScanLine /> {parts.length > 1 ? `Read receipt (${parts.length} photos)` : "Read receipt"}
+          </Button>
+          {parts.length < MAX_PARTS && (
+            <FileButton onFile={onAdd} variant="outline"><Plus /> Add next part</FileButton>
+          )}
+        </div>
+      </CardContent>
+    </Card>
+  );
+}
+
 function Uploader({ onFile, hasImage }: { onFile: (f: File) => void; hasImage: boolean }) {
   return (
     <Card>
@@ -376,16 +472,17 @@ function Uploader({ onFile, hasImage }: { onFile: (f: File) => void; hasImage: b
 
 const NEW_ITEM = "__new__";
 
-function ReviewEditor({ receipt, initialLines, items, imageUrl, keepImages, weighedNames, known, onRescan, onReplace }: {
-  receipt: Receipt; initialLines: ReceiptLine[]; items: ListItem[]; imageUrl: string | null;
-  keepImages: boolean; weighedNames: string[]; known: Known[]; onRescan: () => void; onReplace: (f: File) => void;
+function ReviewEditor({ receipt, initialLines, items, imageUrls, keepImages, weighedNames, known, plannedStore, onRescan, onReplace }: {
+  receipt: Receipt; initialLines: ReceiptLine[]; items: ListItem[]; imageUrls: string[];
+  keepImages: boolean; weighedNames: string[]; known: Known[]; plannedStore: string | null;
+  onRescan: () => void; onReplace: (f: File) => void;
 }) {
   const supabase = createClient();
   const router = useRouter();
   const confirmed = receipt.status === "confirmed";
   const [editing, setEditing] = useState(!confirmed);
   const [lines, setLines] = useState(initialLines);
-  const [store, setStore] = useState(receipt.store_name ?? "");
+  const [store, setStore] = useState(receipt.store_name ?? plannedStore ?? ""); // reader found none: the planned store
   const [date, setDate] = useState(receipt.purchased_at ?? "");
   const [total, setTotal] = useState(receipt.total != null ? String(receipt.total) : "");
   const [saving, setSaving] = useState(false);
@@ -453,12 +550,20 @@ function ReviewEditor({ receipt, initialLines, items, imageUrl, keepImages, weig
       if (e2) throw e2;
       const { error: e3 } = await supabase.rpc("confirm_receipt", { p_receipt: receipt.id });
       if (e3) throw e3;
+      // the store was corrected: remember what this receipt's store line means, for next time
+      const finalStore = store.trim().slice(0, 40);
+      if (receipt.store_raw && finalStore && finalStore !== (receipt.store_name ?? "")) {
+        await supabase.from("store_aliases").upsert({
+          household_id: receipt.household_id, receipt_key: storeKey(receipt.store_raw),
+          store_name: finalStore, updated_at: new Date().toISOString(),
+        });
+      }
       // lines that weren't on the list became new items: give them categories (best effort)
       await categoriseReceiptItems(receipt.id,
         lines.filter((l) => !l.matched_item_id && !l.excluded && !l.is_discount).map((l) => l.id)).catch(() => {});
       if (!keepImages && receipt.storage_path) {
-        await supabase.storage.from("receipts").remove([receipt.storage_path]);
-        await supabase.from("receipts").update({ storage_path: null }).eq("id", receipt.id);
+        await supabase.storage.from("receipts").remove([receipt.storage_path, ...(receipt.extra_paths ?? [])]);
+        await supabase.from("receipts").update({ storage_path: null, extra_paths: [] }).eq("id", receipt.id);
       }
       router.push(`/lists/${receipt.list_id}`);
       router.refresh();
@@ -475,6 +580,16 @@ function ReviewEditor({ receipt, initialLines, items, imageUrl, keepImages, weig
           <div className="col-span-2 space-y-2">
             <Label htmlFor="store">Store</Label>
             <Input id="store" value={store} disabled={!editing} onChange={(e) => setStore(e.target.value)} />
+            {/* the receipt's store becomes the trip's store on confirm; point out when it isn't the plan */}
+            {editing && plannedStore && store.trim() && store.trim().toLowerCase() !== plannedStore.trim().toLowerCase() && (
+              <p className="text-muted-foreground text-xs">
+                Planned for {plannedStore}.{" "}
+                <button type="button" className="text-foreground font-medium underline underline-offset-2"
+                  onClick={() => setStore(plannedStore)}>
+                  Use {plannedStore}
+                </button>
+              </p>
+            )}
           </div>
           <Field className="min-w-0 gap-2">
             <FieldLabel htmlFor="date">Date</FieldLabel>
@@ -596,15 +711,17 @@ function ReviewEditor({ receipt, initialLines, items, imageUrl, keepImages, weig
         </p>
       )}
 
-      {imageUrl && (
+      {imageUrls.length > 0 && (
         <div>
           <Button variant="link" className="text-muted-foreground h-auto px-0" onClick={() => setShowImage((s) => !s)}>
-            {showImage ? "Hide photo" : "Show receipt photo"}
+            {showImage ? (imageUrls.length > 1 ? "Hide photos" : "Hide photo")
+              : imageUrls.length > 1 ? `Show receipt photos (${imageUrls.length})` : "Show receipt photo"}
           </Button>
-          {showImage && (
+          {showImage && imageUrls.map((url, i) => (
             // eslint-disable-next-line @next/next/no-img-element
-            <img src={imageUrl} alt="Receipt" className="mt-2 w-full rounded-xl border" />
-          )}
+            <img key={url} src={url} alt={imageUrls.length > 1 ? `Receipt, part ${i + 1}` : "Receipt"}
+              className="mt-2 w-full rounded-xl border" />
+          ))}
         </div>
       )}
 

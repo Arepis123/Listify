@@ -53,6 +53,7 @@ export async function POST(req: Request) {
       : Promise.resolve({ data: null }),
   ]);
   const notified = await notifyHousehold(supabase, receipt.household_id,
-    receiptMessage(fresh ?? receipt, outcome.ok ? { ok: true, lines: outcome.lines } : { ok: false }, list?.title ?? null));
+    receiptMessage(fresh ?? receipt, outcome.ok ? { ok: true, lines: outcome.lines } : { ok: false }, list?.title ?? null),
+    { kind: "receipts" });
   return NextResponse.json({ ...outcome, notified });
 }

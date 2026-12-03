@@ -1,6 +1,7 @@
 """Listify receipt OCR service (Docker; deployed on Render's free plan).
 
-POST /jobs   {"receipt_id", "image_url", "callback_url"}   Authorization: Bearer <OCR_API_KEY>
+POST /jobs   {"receipt_id", "image_url", "callback_url", "image_urls"?}   Authorization: Bearer <OCR_API_KEY>
+             image_urls: a long receipt photographed in parts, top to bottom (image_url = the first).
              Queues a receipt and answers 202 at once. When it has been read, the result is
              POSTed to callback_url (same bearer key). Free hosting has very little CPU, so a
              receipt can take minutes — the web app treats this as background work.
@@ -25,7 +26,7 @@ from PIL import Image, ImageOps
 from pydantic import BaseModel
 from rapidocr_onnxruntime import RapidOCR
 
-from receipt_parser import UNREADABLE, ParsedReceipt, parse_boxes
+from receipt_parser import UNREADABLE, ParsedReceipt, group_rows, join_parts, parse_boxes, parse_rows
 
 log = logging.getLogger("listify-ocr")
 logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(message)s")
@@ -77,14 +78,23 @@ def _check_url(url: str, allowed_host: str, what: str) -> None:
         raise HTTPException(400, f"{what} host not allowed")
 
 
+MAX_PARTS = 4  # photos of one long receipt
+
+
 class ScanRequest(BaseModel):
     image_url: str
+    image_urls: list[str] = []
 
 
 class JobRequest(BaseModel):
     receipt_id: str
     image_url: str
     callback_url: str
+    # a long receipt in parts, top to bottom (older web apps send only image_url)
+    image_urls: list[str] = []
+
+    def urls(self) -> list[str]:
+        return (self.image_urls or [self.image_url])[:MAX_PARTS]
 
 
 # ---------------------------------------------------------------- reading
@@ -158,9 +168,33 @@ def _download(image_url: str) -> bytes:
     return resp.content
 
 
-def process(image_url: str) -> dict:
+def _rows_at(img: Image.Image, side: int) -> list[str]:
+    scaled = img.copy()
+    scaled.thumbnail((side, side))
+    result, _elapse = engine(np.asarray(scaled)[:, :, ::-1].copy())  # RapidOCR expects BGR
+    return group_rows([(b[0], b[1], float(b[2])) for b in (result or [])])
+
+
+def read_parts(imgs: list[Image.Image]) -> tuple[ParsedReceipt, int]:
+    """A long receipt in several photos: each is read to lines, the lines are joined (overlap
+    kept once) and read as one receipt. Tries two sizes at most: on a free server every size
+    costs one pass per photo."""
+    best: tuple[ParsedReceipt, int] | None = None
+    for side in SCAN_SIDES[:2]:
+        parsed = parse_rows(join_parts([_rows_at(img, side) for img in imgs]))
+        if best is None or (_gap(parsed), -len(parsed.lines)) < (_gap(best[0]), -len(best[0].lines)):
+            best = (parsed, side)
+        if parsed.lines and _gap(parsed) <= TOTAL_TOLERANCE:
+            break
+    return best  # type: ignore[return-value]
+
+
+def process(image_urls: list[str]) -> dict:
     t0 = time.time()
-    parsed, side = read_receipt(_load_image(_download(image_url)))
+    if len(image_urls) == 1:
+        parsed, side = read_receipt(_load_image(_download(image_urls[0])))
+    else:
+        parsed, side = read_parts([_load_image(_download(u)) for u in image_urls])
     out = parsed.to_dict()
     out["scan_side"] = side
     out["elapsed_ms"] = int((time.time() - t0) * 1000)
@@ -194,7 +228,7 @@ def _worker() -> None:
         busy.set()
         log.info("receipt %s: reading (%d more waiting)", job.receipt_id, jobs.qsize())
         try:
-            body = {"receipt_id": job.receipt_id, "ok": True, "result": process(job.image_url)}
+            body = {"receipt_id": job.receipt_id, "ok": True, "result": process(job.urls())}
         except OcrError as exc:
             body = {"receipt_id": job.receipt_id, "ok": False, "error": str(exc)}
         except Exception as exc:  # noqa: BLE001 — never let one bad photo stop the queue
@@ -230,7 +264,8 @@ def health() -> dict:
 
 @app.post("/jobs", status_code=202, dependencies=[Depends(require_key)])
 def enqueue(job: JobRequest) -> dict:
-    _check_url(job.image_url, ALLOWED_IMAGE_HOST, "image_url")
+    for u in [job.image_url, *job.urls()]:
+        _check_url(u, ALLOWED_IMAGE_HOST, "image_url")
     _check_url(job.callback_url, ALLOWED_CALLBACK_HOST, "callback_url")
     ahead = jobs.qsize() + (1 if busy.is_set() else 0)
     jobs.put(job)
@@ -240,8 +275,10 @@ def enqueue(job: JobRequest) -> dict:
 
 @app.post("/scan", dependencies=[Depends(require_key)])
 def scan(req: ScanRequest) -> dict:
-    _check_url(req.image_url, ALLOWED_IMAGE_HOST, "image_url")
+    urls = (req.image_urls or [req.image_url])[:MAX_PARTS]
+    for u in urls:
+        _check_url(u, ALLOWED_IMAGE_HOST, "image_url")
     try:
-        return process(req.image_url)
+        return process(urls)
     except OcrError as exc:
         raise HTTPException(400, str(exc)) from exc

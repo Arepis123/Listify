@@ -5,12 +5,15 @@ import { requireHousehold } from "@/lib/household";
 import type { Category, List, ListItem, Receipt } from "@/lib/types";
 import { ListView } from "./list-view";
 import { itemKey } from "@/lib/item-names";
-import { loadKnownNames } from "@/lib/known-names";
+import { loadKnownNames, loadKnownStores } from "@/lib/known-names";
+import { storeKey } from "@/lib/store-names";
+import { orderForStore } from "@/lib/store-layouts";
 
 export default async function ListPage(props: PageProps<"/lists/[id]">) {
   const { id } = await props.params;
   const { supabase, household, userId } = await requireHousehold();
   const knownNames = loadKnownNames(supabase, household.id); // loads alongside the queries below
+  const knownStores = loadKnownStores(supabase, household.id);
 
   const [{ data: list }, { data: items }, { data: receipts }, { data: history }, { data: members }, { data: categories }] =
     await Promise.all([
@@ -29,6 +32,13 @@ export default async function ListPage(props: PageProps<"/lists/[id]">) {
     ]);
   if (!list) notFound();
 
+  // grouped in the aisle order of the store this list is for, if that store has its own order
+  const { data: layout } = list.store_name
+    ? await supabase.from("store_layouts").select("category_ids")
+      .eq("household_id", household.id).eq("store_key", storeKey(list.store_name)).maybeSingle()
+    : { data: null };
+  const orderedCategories = orderForStore((categories ?? []) as Category[], layout?.category_ids as string[] | undefined);
+
   // the category the household last used for each item (history is newest first); "Apple" and
   // "Apples" count as the same item
   const knownCategories: Record<string, string> = {};
@@ -45,8 +55,9 @@ export default async function ListPage(props: PageProps<"/lists/[id]">) {
       initialItems={(items ?? []) as ListItem[]}
       receipt={(receipts?.[0] ?? null) as Receipt | null}
       known={known}
+      stores={await knownStores}
       knownCategories={knownCategories}
-      categories={(categories ?? []) as Category[]}
+      categories={orderedCategories}
       userId={userId}
       listSize={parseListSize((await cookies()).get(LIST_SIZE_COOKIE)?.value)}
       memberNames={Object.fromEntries((members ?? []).map((m) => [m.user_id, m.display_name]))}

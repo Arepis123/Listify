@@ -30,11 +30,19 @@ data (nothing is saved), before setting up a household. It's remembered on the a
 switcher above "Shopping lists", or Settings → Switch or join). It's a household only they are in and
 nobody can join, so its lists, receipts, spending and prices stay private.
 
-**Notifications.** Reading a receipt takes minutes on the free server, so each phone can turn on
-"Receipt notifications" in Settings (or tap "Notify me" while a receipt is being read). Everyone in the
-household is notified when a receipt is ready to review or couldn't be read. Web Push: free, no
-extra service. On iPhone it only works in the Home Screen app (iOS 16.4+), not in a Safari tab,
-and only in production builds (the service worker isn't registered by `next dev`).
+**Notifications.** Settings → Notifications has two switches per device: **Household lists**
+(someone creates a list, or adds / changes / removes items; batched into one message per list
+after a pause, never for your own changes or for ticks) and **Receipts** (ready to review, or
+couldn't be read). Web Push: free, no extra service. On iPhone it only works in the Home Screen
+app (iOS 16.4+), and only in production builds (the service worker isn't registered by `next dev`).
+
+**Store aisle order.** Settings → Categories → "Order for" a store sets the category order for
+that shop; lists planned for it are grouped that way. Other lists (and stores without their own
+order) use the default order. Categories themselves are shared by all stores.
+
+**Long receipt?** Take it in parts (up to 4), top to bottom, each overlapping the last by a few
+lines. The reader reads each photo, joins the lines (the overlap is kept once) and reads them as
+one receipt. Each part costs one more pass on the free server, so it takes a little longer.
 
 **Sold by weight?** Loose produce, meat and fish are priced per kg. When the receipt prints the
 weight (`0.385 KG X 5.99`) it's read automatically; when it only prints the total, type the
@@ -122,6 +130,8 @@ cd web && npx tsx src/lib/prices.test.ts     # per-kg prices, weights from stick
 cd web && npx tsx src/lib/push-message.test.ts # notification text
 cd web && npx tsx src/lib/list-name.test.ts  # default list names
 cd web && npx tsx src/lib/item-names.test.ts # Apple = Apples, Add-field suggestions
+cd web && npx tsx src/lib/store-names.test.ts # store names from receipts
+cd web && npx tsx src/lib/store-layouts.test.ts # category order per store
 ```
 
 ## Free-tier notes

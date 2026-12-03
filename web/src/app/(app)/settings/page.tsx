@@ -16,10 +16,11 @@ const SIZE_LABEL = { compact: "Compact", default: "Default", large: "Large" } as
  */
 export default async function SettingsPage() {
   const { supabase, household, households, displayName, personal } = await requireHousehold();
-  const [{ data: claims }, { count: members }, { count: categories }] = await Promise.all([
+  const [{ data: claims }, { count: members }, { count: categories }, { count: storeOrders }] = await Promise.all([
     supabase.auth.getClaims(),
     supabase.from("household_members").select("*", { count: "exact", head: true }).eq("household_id", household.id),
     supabase.from("categories").select("*", { count: "exact", head: true }).eq("household_id", household.id),
+    supabase.from("store_layouts").select("*", { count: "exact", head: true }).eq("household_id", household.id),
   ]);
   const email = (claims?.claims?.email as string | undefined) ?? "";
   const jar = await cookies();
@@ -54,9 +55,10 @@ export default async function SettingsPage() {
               value={`${members ?? 1} ${members === 1 ? "person" : "people"}`} />
           </>
         )}
-        <SettingsRow href="/settings/categories" icon={Tags} label="Categories" value={categories ?? 0} />
         <SettingsRow href="/settings/households" icon={ArrowLeftRight} label="Switch or join"
           value={others === 0 ? "Just this one" : `${others} other${others === 1 ? "" : "s"}`} />
+        <SettingsRow href="/settings/categories" icon={Tags} label="Categories"
+          value={storeOrders ? `${categories ?? 0} · ${storeOrders} store order${storeOrders === 1 ? "" : "s"}` : categories ?? 0} />
       </SettingsGroup>
 
       <SettingsGroup title="This device">

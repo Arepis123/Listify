@@ -4,7 +4,8 @@ import { SUPABASE_URL } from "./env";
 
 /**
  * Supabase client with the secret key: bypasses RLS. Only for server code that has no user
- * session but has verified the caller another way (the OCR result callback). Never import
+ * session but has verified the caller another way (the OCR result callback), or that must
+ * reach other members' rows after checking membership (notifying the household). Never import
  * this from client components.
  */
 export function createAdminClient() {

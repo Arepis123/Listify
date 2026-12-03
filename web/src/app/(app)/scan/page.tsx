@@ -13,7 +13,7 @@ export default async function ScanPage() {
   const { data: weighed } = await supabase.from("price_history").select("item_name")
     .eq("household_id", household.id).eq("unit", "kg").limit(1000);
   return (
-    <ReceiptFlow list={null} items={[]} initialReceipt={null} initialLines={[]} imageUrl={null}
+    <ReceiptFlow list={null} items={[]} initialReceipt={null} initialLines={[]} imageUrls={[]}
       keepImages={household.keep_receipt_images}
       weighedNames={[...new Set((weighed ?? []).map((w) => itemKey(w.item_name as string)))]}
       known={await knownNames} />

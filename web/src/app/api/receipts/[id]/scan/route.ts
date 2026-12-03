@@ -20,12 +20,15 @@ export async function POST(req: Request, ctx: RouteContext<"/api/receipts/[id]/s
   if (!receipt.storage_path) return NextResponse.json({ error: "no image uploaded" }, { status: 400 });
   if (receipt.status === "confirmed") return NextResponse.json({ error: "already confirmed" }, { status: 409 });
 
-  // long-lived link: on a free server the receipt may wait in a queue for a while
+  // long-lived links: on a free server the receipt may wait in a queue for a while. A long
+  // receipt photographed in parts sends every part, top to bottom, to be read as one.
+  const paths = [receipt.storage_path, ...(receipt.extra_paths ?? [])];
   const { data: signed, error: signErr } = await supabase.storage
     .from("receipts")
-    .createSignedUrl(receipt.storage_path, 3 * 60 * 60);
-  if (signErr || !signed) {
-    const r = await markFailed(supabase, id, `Could not read image: ${signErr?.message}`);
+    .createSignedUrls(paths, 3 * 60 * 60);
+  const urls = (signed ?? []).map((s) => s.signedUrl).filter((u): u is string => !!u);
+  if (signErr || urls.length !== paths.length) {
+    const r = await markFailed(supabase, id, `Could not read image: ${signErr?.message ?? "a photo is missing"}`);
     return NextResponse.json(r, { status: 502 });
   }
 
@@ -43,7 +46,8 @@ export async function POST(req: Request, ctx: RouteContext<"/api/receipts/[id]/s
       headers: { "content-type": "application/json", authorization: `Bearer ${key}` },
       body: JSON.stringify({
         receipt_id: id,
-        image_url: imageUrlForOcr(signed.signedUrl),
+        image_url: imageUrlForOcr(urls[0]),
+        image_urls: urls.map(imageUrlForOcr),
         callback_url: `${ocrCallbackUrl(req.url)}?attempt=${encodeURIComponent(queuedAt)}`,
       }),
       signal: AbortSignal.timeout(55_000),

@@ -10,6 +10,10 @@ import {
   DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuTrigger,
 } from "@/components/ui/dropdown-menu";
 import { createList } from "../actions";
+import { Dialog, DialogClose, DialogContent, DialogFooter, DialogHeader, DialogTitle } from "@/components/ui/dialog";
+import { Input } from "@/components/ui/input";
+import { Label } from "@/components/ui/label";
+import { StorePicker } from "@/components/store-picker";
 import { HouseholdSwitcher } from "./household-switcher";
 import { ListSearch } from "./list-search";
 
@@ -20,21 +24,33 @@ type Option = { id: string; name: string; personal: boolean };
  * opens a field under the title (and stays open while a search is active); + makes a new list
  * (named "Groceries 3 Dec 26", renamable from its menu) or starts from a receipt.
  */
-export function ListsHeader({ households, activeId, search }: { households: Option[]; activeId: string; search: string }) {
+export function ListsHeader({ households, activeId, search, stores }: {
+  households: Option[]; activeId: string; search: string;
+  /** stores used before, for the New list sheet */
+  stores: string[];
+}) {
   const [searching, setSearching] = useState(search !== "");
   const router = useRouter();
   const [creating, startCreate] = useTransition();
+  const [newOpen, setNewOpen] = useState(false);
+  const [title, setTitle] = useState("");
+  const [store, setStore] = useState("");
 
   function newList() {
     startCreate(async () => {
       let res: Awaited<ReturnType<typeof createList>>;
       try {
-        res = await createList();
+        res = await createList(title, store);
       } catch {
         res = { error: "Check your connection and try again." };
       }
       if ("error" in res) toast.error(`Couldn't create the list. ${res.error}`);
-      else router.push(`/lists/${res.id}`);
+      else {
+        setNewOpen(false);
+        setTitle("");
+        setStore("");
+        router.push(`/lists/${res.id}`);
+      }
     });
   }
 
@@ -46,7 +62,12 @@ export function ListsHeader({ households, activeId, search }: { households: Opti
           <h1 className="truncate text-2xl font-semibold tracking-tight">Shopping lists</h1>
         </div>
         <Button variant="ghost" size="icon" aria-label={searching ? "Close search" : "Search lists"} aria-pressed={searching}
-          onClick={() => setSearching((s) => !s)}>
+          onClick={() => {
+            // closing also shows all lists again (only on this tap, so opening a page with a
+            // search in its address keeps it)
+            if (searching && new URLSearchParams(window.location.search).get("q")) router.replace("/", { scroll: false });
+            setSearching((s) => !s);
+          }}>
           {searching ? <X className="size-5" /> : <Search className="size-5" />}
         </Button>
         <DropdownMenu>
@@ -56,7 +77,7 @@ export function ListsHeader({ households, activeId, search }: { households: Opti
             </Button>
           </DropdownMenuTrigger>
           <DropdownMenuContent align="end" className="w-60">
-            <DropdownMenuItem onSelect={newList}>
+            <DropdownMenuItem onSelect={() => setNewOpen(true)}>
               <Plus />
               <span className="flex flex-col">
                 <span>New list</span>
@@ -75,10 +96,33 @@ export function ListsHeader({ households, activeId, search }: { households: Opti
           </DropdownMenuContent>
         </DropdownMenu>
       </div>
+      <Dialog open={newOpen} onOpenChange={(o) => { if (!creating) setNewOpen(o); }}>
+        <DialogContent className="sm:max-w-sm">
+          <DialogHeader>
+            <DialogTitle>New list</DialogTitle>
+          </DialogHeader>
+          <form className="space-y-5" onSubmit={(e) => { e.preventDefault(); newList(); }}>
+            <div className="space-y-2">
+              <Label htmlFor="new-title">Name</Label>
+              <Input id="new-title" value={title} onChange={(e) => setTitle(e.target.value)} maxLength={120}
+                placeholder="Leave empty for today's date" autoComplete="off" enterKeyHint="done" />
+            </div>
+            <div className="space-y-2">
+              <Label htmlFor="new-store">Store <span className="text-muted-foreground font-normal">(optional)</span></Label>
+              <StorePicker id="new-store" value={store} onChange={setStore} stores={stores} />
+            </div>
+            <DialogFooter>
+              <DialogClose asChild><Button type="button" variant="outline" disabled={creating}>Cancel</Button></DialogClose>
+              <Button disabled={creating}>{creating && <Loader2 className="animate-spin" />} Create list</Button>
+            </DialogFooter>
+          </form>
+        </DialogContent>
+      </Dialog>
+
       {searching && (
         <div className="mt-3">
           {/* closing the field (X above) also clears the search */}
-          <ListSearch initial={search} autoFocus={search === ""} clearOnUnmount />
+          <ListSearch initial={search} autoFocus={search === ""} hideClear />
         </div>
       )}
     </header>

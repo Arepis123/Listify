@@ -2,7 +2,8 @@ import "server-only";
 import type { SupabaseClient } from "@supabase/supabase-js";
 import { matchLines } from "@/lib/matching";
 import { mergeDuplicateLines } from "@/lib/receipt-lines";
-import { loadKnownNames } from "@/lib/known-names";
+import { loadKnownNames, loadKnownStores } from "@/lib/known-names";
+import { pickStore } from "@/lib/store-names";
 import type { OcrResult, Receipt } from "@/lib/types";
 
 /** Turn an OCR result into receipt lines matched against the list, and mark the receipt for review. */
@@ -13,13 +14,18 @@ export async function saveOcrResult(supabase: SupabaseClient, receipt: Receipt, 
   // the same product scanned several times → one line with the quantity added up
   const lines = mergeDuplicateLines(ocr.lines);
 
-  const [{ data: items }, { data: aliasRows }, known] = await Promise.all([
+  const [{ data: items }, { data: aliasRows }, known, stores, { data: storeAliasRows }] = await Promise.all([
     receipt.list_id
       ? supabase.from("list_items").select("id, name").eq("list_id", receipt.list_id)
       : Promise.resolve({ data: [] as { id: string; name: string }[] }),
     supabase.from("item_aliases").select("receipt_key, item_name").eq("household_id", receipt.household_id),
     loadKnownNames(supabase, receipt.household_id),
+    loadKnownStores(supabase, receipt.household_id, 50),
+    supabase.from("store_aliases").select("receipt_key, store_name").eq("household_id", receipt.household_id),
   ]);
+  // "JIMART SUPERMARKET SDN BHD" -> a correction made before, a store already used, or tidied
+  const store = pickStore(ocr, stores,
+    new Map((storeAliasRows ?? []).map((a) => [a.receipt_key as string, a.store_name as string])));
   const aliases = new Map((aliasRows ?? []).map((a) => [a.receipt_key as string, a.item_name as string]));
   // lines not on the list start out named after a name the household already uses, if it's a
   // confident match ("PISANG CAV" -> "Bananas"); otherwise the receipt text, tidied
@@ -46,7 +52,8 @@ export async function saveOcrResult(supabase: SupabaseClient, receipt: Receipt, 
   await supabase.from("receipts").update({
     status: "review",
     error: null,
-    store_name: ocr.store_name,
+    store_name: store.name,
+    store_raw: store.raw,
     purchased_at: ocr.purchased_at,
     total: ocr.total,
     raw_text: ocr.raw_text,

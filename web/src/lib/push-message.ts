@@ -36,3 +36,37 @@ export function receiptMessage(
   ].filter(Boolean);
   return { title: "Receipt ready to review", body: parts.join(" · "), url, tag };
 }
+
+/** What changed on a list in one go (sent after a pause, so several adds become one message). */
+export interface ListActivity {
+  /** the list was just created (its first items) */
+  created?: boolean;
+  added: string[];
+  edited: string[];
+  removed: string[];
+}
+
+/** "Two items", "Eggs, Bread and 3 more" */
+function some(names: string[]): string {
+  const uniq = [...new Set(names)];
+  if (uniq.length <= 2) return uniq.join(" and ");
+  return `${uniq.slice(0, 2).join(", ")} and ${uniq.length - 2} more`;
+}
+
+/**
+ * "Hafiz added Eggs, Bread and 3 more" on a list. Tagged per list, so a newer message about the
+ * same list replaces the older one instead of stacking up.
+ */
+export function listMessage(list: { id: string; title: string }, who: string, a: ListActivity): PushMessage | null {
+  const parts: string[] = [];
+  if (a.added.length) parts.push(`added ${some(a.added)}`);
+  if (a.edited.length) parts.push(`changed ${some(a.edited)}`);
+  if (a.removed.length) parts.push(`removed ${some(a.removed)}`);
+  if (!parts.length && !a.created) return null;
+  const name = who.trim() || "Someone";
+  const body = a.created
+    ? `${name} started a new list${a.added.length ? `: ${some(a.added)}` : ""}`
+    : `${name} ${parts.join(", ")}`;
+  return { title: list.title, body, url: `/lists/${list.id}`, tag: `list-${list.id}` };
+}
+

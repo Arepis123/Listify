@@ -21,13 +21,15 @@ export default async function ReceiptPage(props: PageProps<"/lists/[id]/receipt"
   const receipt = (receipts?.[0] ?? null) as Receipt | null;
 
   let lines: ReceiptLine[] = [];
-  let imageUrl: string | null = null;
+  let imageUrls: string[] = [];
   if (receipt) {
     const { data } = await supabase.from("receipt_lines").select("*").eq("receipt_id", receipt.id).order("position");
     lines = (data ?? []) as ReceiptLine[];
-    if (receipt.storage_path) {
-      const { data: s } = await supabase.storage.from("receipts").createSignedUrl(receipt.storage_path, 3600);
-      imageUrl = s?.signedUrl ?? null;
+    // every photo of the receipt, top to bottom (a long one may be in parts)
+    const paths = receipt.storage_path ? [receipt.storage_path, ...(receipt.extra_paths ?? [])] : [];
+    if (paths.length) {
+      const { data: signed } = await supabase.storage.from("receipts").createSignedUrls(paths, 3600);
+      imageUrls = (signed ?? []).map((s) => s.signedUrl).filter((u): u is string => !!u);
     }
   }
 
@@ -37,7 +39,7 @@ export default async function ReceiptPage(props: PageProps<"/lists/[id]/receipt"
       items={(items ?? []) as ListItem[]}
       initialReceipt={receipt}
       initialLines={lines}
-      imageUrl={imageUrl}
+      imageUrls={imageUrls}
       keepImages={household.keep_receipt_images}
       weighedNames={[...new Set((weighed ?? []).map((w) => itemKey(w.item_name as string)))]}
       known={await knownNames}

@@ -101,3 +101,46 @@ export async function resyncPush(): Promise<void> {
     /* ignore */
   }
 }
+
+/** Which kinds of notification this device gets. */
+export interface PushPrefs {
+  /** a receipt is ready to review, or couldn't be read */
+  receipts: boolean;
+  /** someone in the household created a list or changed its items */
+  lists: boolean;
+}
+
+/** This device's choices, or null when it has no notifications on at all. */
+export async function getPrefs(): Promise<PushPrefs | null> {
+  try {
+    if (!supported() || Notification.permission !== "granted") return null;
+    const sub = await currentSubscription();
+    if (!sub) return null;
+    const { data } = await createClient().from("push_subscriptions")
+      .select("notify_receipts, notify_lists").eq("endpoint", sub.endpoint).maybeSingle();
+    return data ? { receipts: data.notify_receipts as boolean, lists: data.notify_lists as boolean } : null;
+  } catch {
+    return null;
+  }
+}
+
+/**
+ * Save this device's choices. Turning the first kind on asks for permission and subscribes
+ * (call straight from a tap); turning both off unsubscribes the device. Returns the new state.
+ */
+export async function setPrefs(prefs: PushPrefs): Promise<PushState> {
+  if (!prefs.receipts && !prefs.lists) {
+    await disablePush();
+    return "off";
+  }
+  if (!(await currentSubscription()) || Notification.permission !== "granted") {
+    const state = await enablePush();
+    if (state !== "on") return state;
+  }
+  const sub = await currentSubscription();
+  if (!sub) return pushState();
+  const { error } = await createClient().from("push_subscriptions")
+    .update({ notify_receipts: prefs.receipts, notify_lists: prefs.lists }).eq("endpoint", sub.endpoint);
+  if (error) throw new Error(error.message);
+  return "on";
+}

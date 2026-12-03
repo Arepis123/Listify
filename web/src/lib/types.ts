@@ -62,6 +62,10 @@ export interface Receipt {
   storage_path: string | null;
   status: ReceiptStatus;
   store_name: string | null;
+  /** the store line as the reader saw it (what a correction is learned against) */
+  store_raw: string | null;
+  /** a long receipt's other photos, after storage_path (top to bottom) */
+  extra_paths: string[];
   purchased_at: string | null;
   total: number | null;
   error: string | null;
@@ -94,6 +98,8 @@ export type WeightUnit = "kg";
 /** Shape returned by the Python OCR service */
 export interface OcrResult {
   store_name: string | null;
+  /** the receipt's top lines as printed (newer readers), to recognise a known store anywhere in them */
+  header?: string[];
   purchased_at: string | null;
   total: number | null;
   items_sum: number;
