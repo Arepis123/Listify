@@ -262,6 +262,8 @@ export function ListView({ initialList, initialItems, receipt, known, stores, kn
   // a trip that's already been paid for: back in planning only to fix its items, so it's
   // completed again rather than shopped again
   const pastTrip = spent > 0 || receipt?.status === "confirmed";
+  // a receipt that's been sent but not confirmed yet (a photo is involved, so shopping happened)
+  const receiptWaiting = !!receipt && receipt.status !== "confirmed" && (receipt.status !== "uploaded" || !!receipt.storage_path);
 
   function fail(msg: string, rollback: () => void) {
     rollback();
@@ -617,20 +619,28 @@ export function ListView({ initialList, initialItems, receipt, known, stores, kn
       )}
 
       <div className="sticky bottom-[calc(var(--nav-total)+0.5rem)] mt-6 pb-2">
-        {mode === "planning" && pastTrip && (
+        {/* a receipt waiting (being read, ready, or to try again) comes first in any mode: it's
+            what's left to do. Without this a trip started from a receipt, or put back into planning,
+            had no way to it from the list. */}
+        {mode !== "done" && receiptWaiting && (
+          <Link href={`/lists/${list.id}/receipt`} className={cn(buttonVariants({ size: "lg" }), "w-full shadow-lg")}>
+            {receipt!.status === "review" ? "Receipt ready — review it"
+              : receipt!.status === "processing" ? "Reading receipt… (tap to check)"
+              : "Continue receipt"}
+          </Link>
+        )}
+        {mode === "planning" && !receiptWaiting && pastTrip && (
           <Button size="lg" className="w-full shadow-lg" onClick={() => setStatus("done")}>
             <Check /> Mark as complete
           </Button>
         )}
-        {mode === "planning" && !pastTrip && items.length > 0 && (
+        {mode === "planning" && !receiptWaiting && !pastTrip && items.length > 0 && (
           <Button size="lg" className="w-full shadow-lg" onClick={() => setStatus("shopping")}>Start shopping</Button>
         )}
-        {mode === "shopping" && (
-          <>
-            <Button size="lg" className="w-full shadow-lg" onClick={finishShopping} disabled={checkedCount === 0}>
-              Finish & scan receipt
-            </Button>
-          </>
+        {mode === "shopping" && !receiptWaiting && (
+          <Button size="lg" className="w-full shadow-lg" onClick={finishShopping} disabled={checkedCount === 0}>
+            Finish & scan receipt
+          </Button>
         )}
         {mode === "done" && (
           <Link href={`/lists/${list.id}/receipt`} className={cn(buttonVariants({ size: "lg" }), "w-full shadow-lg")}>

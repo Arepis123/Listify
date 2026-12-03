@@ -299,6 +299,23 @@ export async function removeReceiptPhotos(receiptId: string): Promise<void> {
   await supabase.from("receipts").update({ storage_path: null, extra_paths: [] }).eq("id", receipt.id);
 }
 
+/**
+ * "Scan a receipt" made a trip, but its photo never got uploaded (no signal, an error): remove
+ * the empty trip again rather than leave it on the Lists page. Only an empty trip whose receipt
+ * has no photo is removed.
+ */
+export async function discardEmptyTrip(listId: string): Promise<void> {
+  const { supabase } = await requireHousehold();
+  const [{ count: items }, { data: receipts }] = await Promise.all([
+    supabase.from("list_items").select("*", { count: "exact", head: true }).eq("list_id", listId),
+    supabase.from("receipts").select("id, storage_path").eq("list_id", listId),
+  ]);
+  if (items || (receipts ?? []).some((r) => r.storage_path)) return;
+  if (receipts?.length) await supabase.from("receipts").delete().in("id", receipts.map((r) => r.id));
+  await supabase.from("lists").delete().eq("id", listId);
+  revalidatePath("/");
+}
+
 /** Lists page: the next batch of past trips while scrolling (see lib/lists.ts). */
 export async function loadPastTrips(after: string, search = "") {
   const { supabase, household } = await requireHousehold();

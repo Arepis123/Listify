@@ -17,7 +17,8 @@ export function ListRow({ list }: { list: ListSummary }) {
   const spent = list.list_items.reduce((s, i) => s + Number(i.line_total ?? 0), 0);
   const st = STATUS[list.status];
   return (
-    <Link href={`/lists/${list.id}`} className="flex items-center gap-3 px-4 py-3.5 transition-colors active:bg-muted">
+    // "Receipt ready": straight to the review, that's what there is to do
+    <Link href={list.receipts.some((r) => r.status === "review") ? `/lists/${list.id}/receipt` : `/lists/${list.id}`} className="flex items-center gap-3 px-4 py-3.5 transition-colors active:bg-muted">
       <div className="min-w-0 flex-1">
         <div className="flex items-center gap-2">
           <span className="truncate font-medium">{list.title}</span>

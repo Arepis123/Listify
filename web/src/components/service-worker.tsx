@@ -1,7 +1,7 @@
 "use client";
 
 import { useEffect } from "react";
-import { usePathname } from "next/navigation";
+import { usePathname, useRouter } from "next/navigation";
 import { resyncPush } from "@/lib/push-client";
 
 const ENABLED = process.env.NODE_ENV === "production";
@@ -23,6 +23,18 @@ function saveForOffline(path: string) {
  */
 export function ServiceWorker() {
   const path = usePathname();
+  const router = useRouter();
+
+  // a tapped notification: the service worker asks the open app to show its page
+  useEffect(() => {
+    if (!ENABLED || !("serviceWorker" in navigator)) return;
+    const onMessage = (e: MessageEvent) => {
+      const url = e.data?.type === "open" ? e.data.url : null;
+      if (typeof url === "string" && url.startsWith("/") && !url.startsWith("//")) router.push(url);
+    };
+    navigator.serviceWorker.addEventListener("message", onMessage);
+    return () => navigator.serviceWorker.removeEventListener("message", onMessage);
+  }, [router]);
 
   useEffect(() => {
     if (!ENABLED || !("serviceWorker" in navigator)) return;

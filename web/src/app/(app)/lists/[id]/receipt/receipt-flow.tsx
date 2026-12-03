@@ -16,7 +16,8 @@ import { DatePicker } from "@/components/date-picker";
 import { Field, FieldLabel } from "@/components/ui/field";
 import { type PushPrefs, type PushState, getPrefs, pushState, setPrefs } from "@/lib/push-client";
 import {
-  attachReceiptPhotos, categoriseReceiptItems, prepareReceiptUpload, removeReceiptPhotos, startTripFromReceipt,
+  attachReceiptPhotos, categoriseReceiptItems, discardEmptyTrip, prepareReceiptUpload, removeReceiptPhotos,
+  startTripFromReceipt,
 } from "../../../../actions";
 import { AlertTriangle, Bell, BellRing, Camera, CheckCircle2, ChevronLeft, Hourglass, ImageIcon, Loader2, Plus, RefreshCw, ScanLine, Weight, X } from "lucide-react";
 import { toast } from "sonner";
@@ -189,6 +190,7 @@ export function ReceiptFlow({ list: initialList, items, initialReceipt, initialL
   async function sendParts() {
     const picked = parts;
     if (!picked.length) return;
+    let stored = false; // the photo(s) are saved: from here on, the trip is kept whatever happens
     setError(null);
     setPreview(picked[0].url);
     try {
@@ -238,11 +240,19 @@ export function ReceiptFlow({ list: initialList, items, initialReceipt, initialL
       // save where they are; older photos no longer used (fewer parts, or the old store) are deleted
       const attached = await attachReceiptPhotos(r.id, paths);
       if ("error" in attached) throw new Error(attached.error);
+      stored = true;
       setReceipt(attached.receipt);
       setParts([]);
       resumed.current = true;
       await scan(r.id);
     } catch (e) {
+      // this screen made the trip and the photo never got stored: don't leave an empty trip behind
+      if (createdTrip.current && !stored) {
+        await discardEmptyTrip(createdTrip.current).catch(() => {});
+        createdTrip.current = null;
+        setList(null);
+        setReceipt(null);
+      }
       setPhase("idle");
       setError(e instanceof Error ? e.message : String(e));
     }

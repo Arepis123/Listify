@@ -152,8 +152,11 @@ self.addEventListener("notificationclick", (event) => {
     const open = await self.clients.matchAll({ type: "window", includeUncontrolled: true });
     const app = open.find((c) => new URL(c.url).origin === self.location.origin);
     if (app) {
+      // the app is open: bring it forward and ask it to go there (client.navigate() isn't
+      // available on iPhone, which left the app on whatever page it was showing)
       await app.focus();
-      return app.navigate(url).catch(() => self.clients.openWindow(url));
+      app.postMessage({ type: "open", url });
+      return;
     }
     return self.clients.openWindow(url);
   })());
