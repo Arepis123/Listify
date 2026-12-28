@@ -110,6 +110,8 @@ export interface PushPrefs {
   lists: boolean;
   /** the month's budget is nearly used, or used up */
   budget: boolean;
+  /** the app itself has something new */
+  updates: boolean;
 }
 
 /** This device's choices, or null when it has no notifications on at all. */
@@ -119,9 +121,10 @@ export async function getPrefs(): Promise<PushPrefs | null> {
     const sub = await currentSubscription();
     if (!sub) return null;
     const { data } = await createClient().from("push_subscriptions")
-      .select("notify_receipts, notify_lists, notify_budget").eq("endpoint", sub.endpoint).maybeSingle();
+      .select("notify_receipts, notify_lists, notify_budget, notify_updates").eq("endpoint", sub.endpoint).maybeSingle();
     return data ? {
       receipts: data.notify_receipts as boolean, lists: data.notify_lists as boolean, budget: data.notify_budget as boolean,
+      updates: data.notify_updates as boolean,
     } : null;
   } catch {
     return null;
@@ -133,7 +136,7 @@ export async function getPrefs(): Promise<PushPrefs | null> {
  * (call straight from a tap); turning all off unsubscribes the device. Returns the new state.
  */
 export async function setPrefs(prefs: PushPrefs): Promise<PushState> {
-  if (!prefs.receipts && !prefs.lists && !prefs.budget) {
+  if (!Object.values(prefs).some(Boolean)) {
     await disablePush();
     return "off";
   }
@@ -144,7 +147,9 @@ export async function setPrefs(prefs: PushPrefs): Promise<PushState> {
   const sub = await currentSubscription();
   if (!sub) return pushState();
   const { error } = await createClient().from("push_subscriptions")
-    .update({ notify_receipts: prefs.receipts, notify_lists: prefs.lists, notify_budget: prefs.budget }).eq("endpoint", sub.endpoint);
+    .update({
+      notify_receipts: prefs.receipts, notify_lists: prefs.lists, notify_budget: prefs.budget, notify_updates: prefs.updates,
+    }).eq("endpoint", sub.endpoint);
   if (error) throw new Error(error.message);
   return "on";
 }

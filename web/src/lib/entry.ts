@@ -92,7 +92,8 @@ export const NOTE_MAX = 120;
  * names and times, emojis and headings ("Sayur:") are left out. Repeats become one item.
  */
 export function parseList(text: string, known: Known[] = []): PastedItem[] {
-  const names = new Map(known.map((k) => [itemKey(k.name), k.name]));
+  // a name that was merged into another one is written as that one
+  const names = new Map(known.flatMap((k) => [k.name, ...(k.aka ?? [])].map((n) => [itemKey(n), k.name] as const)));
   const out: PastedItem[] = [];
   for (const raw of text.split(/\r?\n/)) {
     let line = raw.replace(/[\u200b-\u200f\u202a-\u202e\u2060\ufeff]/g, "").trim();
@@ -142,4 +143,22 @@ export function foldInto(there: Foldable, item: Foldable): Partial<Foldable> {
   }
   if (!there.note?.trim() && item.note?.trim()) patch.note = item.note;
   return patch;
+}
+
+/**
+ * A trip can have bought one item twice (under two names that were merged since): one row for each
+ * item, with the amounts added up. In different units they can't be, so both stay.
+ */
+export function combineSame<T extends Foldable & { name: string }>(items: T[]): T[] {
+  const out: T[] = [];
+  for (const i of items) {
+    const at = out.findIndex((o) => itemKey(o.name) === itemKey(i.name) && (o.unit ?? null) === (i.unit ?? null));
+    if (at < 0) { out.push(i); continue; }
+    const there = out[at];
+    out[at] = {
+      ...there, quantity: Math.round((Number(there.quantity) + Number(i.quantity)) * 1000) / 1000,
+      note: there.note?.trim() ? there.note : i.note,
+    };
+  }
+  return out;
 }

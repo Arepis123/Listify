@@ -1,15 +1,15 @@
 "use client";
 
 import { useState } from "react";
-import Link from "next/link";
 import {
-  ChartColumn, ChevronRight, CirclePlay, FileSpreadsheet, LifeBuoy, ListChecks, type LucideIcon, ReceiptText, Search,
+  ChartColumn, CirclePlay, FileSpreadsheet, LifeBuoy, ListChecks, type LucideIcon, Megaphone, ReceiptText, Search,
   ShoppingCart, Smartphone, Tag, Tags, Users,
 } from "lucide-react";
 import { Empty, EmptyDescription, EmptyHeader, EmptyTitle } from "@/components/ui/empty";
 import { Input } from "@/components/ui/input";
 import { GUIDE, howToHref, searchGuide } from "@/lib/guide";
 import { SettingsGroup } from "../menu";
+import { GuideRow } from "./guide-row";
 
 const TOPIC_ICONS: Record<string, LucideIcon> = {
   plan: ListChecks, shop: ShoppingCart, receipts: ReceiptText, spending: ChartColumn, prices: Tag,
@@ -36,7 +36,7 @@ export function GuideIndex() {
           {results.length > 0 ? (
             <ul className="bg-card divide-y overflow-hidden rounded-xl border">
               {results.map(({ topic, howTo }) => (
-                <Row key={howTo.id} href={howToHref(topic, howTo)} title={howTo.title} summary={topic.title} />
+                <GuideRow key={howTo.id} href={howToHref(topic, howTo)} title={howTo.title} summary={topic.title} />
               ))}
             </ul>
           ) : (
@@ -51,32 +51,18 @@ export function GuideIndex() {
       ) : (
         <>
           <SettingsGroup>
-            <Row href="/welcome?replay=1" icon={CirclePlay} title="Take the quick tour" summary="Listify in four steps" />
+            <GuideRow href="/welcome?replay=1" icon={CirclePlay} title="Take the quick tour" summary="Listify in four steps" />
+            <GuideRow href="/settings/guide/whats-new" icon={Megaphone} title="What's new" summary="The latest features" />
           </SettingsGroup>
           {GROUPS.map((group) => (
             <SettingsGroup key={group} title={group}>
               {GUIDE.filter((t) => t.group === group).map((t) => (
-                <Row key={t.id} href={`/settings/guide/${t.id}`} icon={TOPIC_ICONS[t.id]} title={t.title} summary={t.summary} />
+                <GuideRow key={t.id} href={`/settings/guide/${t.id}`} icon={TOPIC_ICONS[t.id]} title={t.title} summary={t.summary} />
               ))}
             </SettingsGroup>
           ))}
         </>
       )}
     </>
-  );
-}
-
-function Row({ href, icon: Icon, title, summary }: { href: string; icon?: LucideIcon; title: string; summary: string }) {
-  return (
-    <li>
-      <Link href={href} className="active:bg-muted flex items-center gap-3 px-4 py-3">
-        {Icon && <Icon className="text-muted-foreground size-5 shrink-0" />}
-        <span className="min-w-0 flex-1">
-          <span className="block font-medium">{title}</span>
-          <span className="text-muted-foreground block text-sm">{summary}</span>
-        </span>
-        <ChevronRight className="text-muted-foreground -mr-1 size-4 shrink-0" />
-      </Link>
-    </li>
   );
 }

@@ -52,6 +52,7 @@ export function NameSuggestInput({ value, onChange, known, className, ...props }
               <button type="button" tabIndex={-1} onPointerDown={(e) => e.preventDefault()} onClick={() => pick(s.name)}
                 className={cn("w-full truncate px-3 py-2.5 text-left text-sm active:bg-muted", i === active && "bg-muted")}>
                 {s.name}
+                {s.aka && <span className="text-muted-foreground"> ({s.aka})</span>}
               </button>
             </li>
           ))}

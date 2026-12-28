@@ -1,6 +1,6 @@
 // Run: npx tsx src/lib/entry.test.ts
 import assert from "node:assert/strict";
-import { foldInto, parseEntry, parseList } from "./entry";
+import { combineSame, foldInto, parseEntry, parseList } from "./entry";
 import { knownNames } from "./item-names";
 
 const entry = (s: string) => { const e = parseEntry(s); return [e.name, e.quantity, e.unit, e.amount]; };
@@ -55,5 +55,14 @@ assert.deepEqual(foldInto(row(1), row(1)), {}); // pasted twice
 assert.deepEqual(foldInto(row(1, "kg"), row(3)), {}); // can't be compared
 assert.deepEqual(foldInto(row(1), row(1, null, "blue")), { note: "blue" });
 assert.deepEqual(foldInto(row(1, null, "red"), row(1, null, "blue")), {});
+
+// pasted under a name that was merged: written as the one that was kept, once
+const milk = [{ name: "Susu formula", count: 3, aka: ["Susu aydan"] }];
+assert.deepEqual(parseList("2 susu aydan\nsusu formula\nroti", milk).map((i) => [i.name, i.quantity]), [["Susu formula", 2], ["Roti", 1]]);
+
+// copying a trip that bought one item under two names, merged since
+const bought = (name: string, quantity: number, unit: string | null = null, note: string | null = null) => ({ name, quantity, unit, note });
+assert.deepEqual(combineSame([bought("Susu formula", 1), bought("Roti", 1), bought("Susu Formula", 2, null, "900g"), bought("Susu formula", 1, "pack")]),
+  [bought("Susu formula", 3, null, "900g"), bought("Roti", 1), bought("Susu formula", 1, "pack")]);
 
 console.log("entry tests passed");

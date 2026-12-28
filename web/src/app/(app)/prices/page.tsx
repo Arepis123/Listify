@@ -1,9 +1,13 @@
-import { ChevronDown, Search, Tag } from "lucide-react";
+import Link from "next/link";
+import { ChevronDown, Merge, Search, Tag } from "lucide-react";
 import { requireHousehold } from "@/lib/household";
 import { money, shortDate } from "@/lib/format";
 import { type PriceRow, type PriceSummary, rowPrice, summarisePrices } from "@/lib/prices";
 import { formatWeight } from "@/lib/weight";
 import { itemKey } from "@/lib/item-names";
+import { loadMerges } from "@/lib/known-names";
+import { cn } from "@/lib/utils";
+import { buttonVariants } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Collapsible, CollapsibleContent, CollapsibleTrigger } from "@/components/ui/collapsible";
 import { Empty, EmptyDescription, EmptyHeader, EmptyMedia, EmptyTitle } from "@/components/ui/empty";
@@ -23,8 +27,14 @@ export default async function PricesPage(props: PageProps<"/prices">) {
     // singular words, so "apples" also finds "Apple" (and the other way round)
     // ("berry"/"berries": the y is left off so both match)
     const stem = (itemKey(query) || query).split(" ").map((w) => (w.length > 4 ? w.replace(/y$/, "") : w)).join(" ");
-    const like = `%${stem.replace(/[%_,()]/g, " ").trim().replace(/ +/g, "%")}%`;
-    req = req.or(`item_name.ilike.${like},raw_name.ilike.${like}`);
+    const pattern = (t: string) => t.replace(/[%_,()"\\*]/g, " ").trim().replace(/\s+/g, "%");
+    const like = `%${pattern(stem)}%`;
+    // a name that was merged into another finds that item
+    const wanted = pattern(stem).toLowerCase().split("%");
+    const merged = (await loadMerges(supabase, household.id))
+      .filter((m) => wanted.every((w) => m.from_name.toLowerCase().includes(w)))
+      .map((m) => `item_name.ilike.${pattern(m.to_name)}`);
+    req = req.or([`item_name.ilike.${like}`, `raw_name.ilike.${like}`, ...new Set(merged)].join(","));
   }
   const { data } = await req;
 
@@ -32,7 +42,14 @@ export default async function PricesPage(props: PageProps<"/prices">) {
 
   return (
     <main className="px-4 pt-6">
-      <h1 className="mb-4 text-2xl font-semibold tracking-tight">Price history</h1>
+      <header className="mb-4 flex items-center justify-between gap-3">
+        <h1 className="text-2xl font-semibold tracking-tight">Price history</h1>
+        {(summaries.length > 0 || query) && (
+          <Link href="/prices/merge" className={cn(buttonVariants({ variant: "outline", size: "sm" }), "shrink-0")}>
+            <Merge /> Merge items
+          </Link>
+        )}
+      </header>
       <form className="relative mb-5">
         <Search className="text-muted-foreground pointer-events-none absolute top-1/2 left-3 size-4 -translate-y-1/2" />
         <Input name="q" defaultValue={query} placeholder="Search item, e.g. milk" type="search" className="pl-9" />
@@ -75,6 +92,10 @@ export default async function PricesPage(props: PageProps<"/prices">) {
                   <ul className="bg-muted/40 border-t px-4 py-1 text-sm">
                     {s.history.map((h) => <HistoryRow key={h.id} row={h} weighed={s.weighed} />)}
                   </ul>
+                  <Link href={`/prices/merge?item=${encodeURIComponent(s.name)}`}
+                    className="bg-muted/40 active:bg-muted flex min-h-11 items-center gap-2 border-t px-4 text-sm font-medium">
+                    <Merge className="text-muted-foreground size-4 shrink-0" /> Merge with another item
+                  </Link>
                 </CollapsibleContent>
               </Collapsible>
             </li>

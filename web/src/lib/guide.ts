@@ -300,6 +300,17 @@ export const GUIDE: Topic[] = [
           "On **Prices**, that item is then shown per kg, so different amounts can be compared.",
         ],
       },
+      {
+        id: "merge-items", title: "Merge one item saved under two names", link: { href: "/prices/merge", label: "Open Merge items" },
+        words: "duplicate double same combine join rename wrong name separate undo gabung sama dua nama pendua",
+        steps: [
+          "On **Prices**, tap **Merge items**.",
+          "Tick the names that are the same item, such as “Susu formula” and “Susu aydan”.",
+          "Tap the merge button at the bottom and choose the name to keep, then tap **Merge**.",
+          "Lists, prices and spending from both are now under that name. Typing the old name adds the one you kept.",
+        ],
+        tip: "Merged the wrong ones? Open **Merged names** on the same page and tap **Separate**.",
+      },
     ],
   },
   {
@@ -416,6 +427,7 @@ export const GUIDE: Topic[] = [
           "**Household lists**: someone made a list, or added or changed items.",
           "**Receipts**: a receipt is ready to check, or couldn't be read.",
           "**Budget**: 80% of the month's budget is used, and when it's used up.",
+          "**New features**: something was added to Listify.",
         ],
         tip: "On iPhone this only works in the Home Screen app. Each phone has its own choices, and you're never told about your own changes.",
       },
@@ -478,6 +490,11 @@ export const topicById = (id: string) => GUIDE.find((t) => t.id === id);
 
 /** Straight to one how-to: `show` has it opened, the # scrolls to it */
 export const howToHref = (topic: Topic, h: HowTo) => `/settings/guide/${topic.id}?show=${h.id}#${h.id}`;
+
+/** The address of a how-to by its id */
+export function howToLink(id: string): string | undefined {
+  for (const topic of GUIDE) for (const h of topic.howTos) if (h.id === id) return howToHref(topic, h);
+}
 
 /** Step text without its markup */
 export const plain = (s: string) => s.replace(/\*\*/g, "").replace(/\{(\w+)\}/g, (_, i: keyof typeof ICONS) => ICONS[i]);

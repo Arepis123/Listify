@@ -21,7 +21,7 @@ const SHORT: Partial<Record<PushState, string>> = {
   unsupported: "Not available",
 };
 
-const OFF: PushPrefs = { receipts: false, lists: false, budget: false };
+const OFF: PushPrefs = { receipts: false, lists: false, budget: false, updates: false };
 
 /** This device's notification state and choices, and changing them. */
 function usePush() {
@@ -57,9 +57,9 @@ function usePush() {
 /** Settings menu row: what this device gets, opening the page with the switches. */
 export function NotificationsRow() {
   const { state, prefs, ready } = usePush();
-  const on = [prefs.lists && "Lists", prefs.receipts && "Receipts", prefs.budget && "Budget"].filter((k) => !!k);
+  const on = [prefs.lists && "Lists", prefs.receipts && "Receipts", prefs.budget && "Budget", prefs.updates && "New features"].filter((k) => !!k);
   const value = state === null ? "" : !ready ? SHORT[state]
-    : on.length === 3 ? "All" : on.length === 1 ? `${on[0]} only` : on.length ? on.join(" & ") : "Off";
+    : on.length === 4 ? "All" : on.length === 3 ? "3 of 4" : on.length === 1 ? `${on[0]} only` : on.length ? on.join(" & ") : "Off";
   return <SettingsRow href="/settings/notifications" icon={Bell} label="Notifications" value={value} />;
 }
 
@@ -81,7 +81,7 @@ function Choice({ id, label, description, checked, busy, onChange }: {
   );
 }
 
-/** Settings → Notifications: the three kinds, per device; or how to make it work here. */
+/** Settings → Notifications: the kinds, per device; or how to make it work here. */
 export function NotificationsDetail() {
   const { state, prefs, busy, toggle, ready } = usePush();
   if (state === null) return <div className="bg-card h-32 animate-pulse rounded-xl border" />;
@@ -97,6 +97,9 @@ export function NotificationsDetail() {
       <Choice id="notify-budget" label="Budget" checked={prefs.budget} busy={busy === "budget"}
         description="When the household has used 80% of the month's budget, and when it's used up."
         onChange={(on) => toggle("budget", on)} />
+      <Choice id="notify-updates" label="New features" checked={prefs.updates} busy={busy === "updates"}
+        description="When something new is added to Listify."
+        onChange={(on) => toggle("updates", on)} />
     </ul>
   );
 }

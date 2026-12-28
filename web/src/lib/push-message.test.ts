@@ -1,6 +1,6 @@
 // Run: npx tsx src/lib/push-message.test.ts
 import assert from "node:assert/strict";
-import { budgetMessage, exportMessage, listMessage, receiptMessage } from "./push-message";
+import { budgetMessage, exportMessage, listMessage, receiptMessage, updateMessage } from "./push-message";
 
 const r = { id: "0b5c1d2e-aaaa-bbbb-cccc-1234567890ab", list_id: "11111111-2222-3333-4444-555555555555", store_name: "Lotus's", total: 82.49 };
 
@@ -18,6 +18,10 @@ assert.equal(m.body, "1 item");
 m = receiptMessage(r, { ok: false }, "Weekly groceries");
 assert.equal(m.title, "Couldn't read the receipt");
 assert.equal(m.body, "Weekly groceries: tap to try again or take a clearer photo.");
+
+// something new in the app
+assert.deepEqual(updateMessage({ date: "2026-12-29", summary: "Monthly budget and more" }),
+  { title: "What's new in Listify", body: "Monthly budget and more", url: "/settings/guide/whats-new", tag: "update-2026-12-29" });
 
 // a receipt without a list opens the home page
 assert.equal(receiptMessage({ ...r, list_id: null }, { ok: false }, null).url, "/");

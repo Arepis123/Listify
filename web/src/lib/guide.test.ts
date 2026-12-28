@@ -73,6 +73,8 @@ assert.equal(first("offline"), "no-signal");
 assert.equal(first("dark mode"), "display");
 assert.equal(first("excel"), "export-file");
 assert.equal(first("password"), "account");
+assert.equal(first("merge"), "merge-items");
+assert.equal(first("gabung item"), "merge-items");
 assert.ok(searchGuide("note").some((r) => r.howTo.id === "change-items"));
 assert.deepEqual(searchGuide("zebra"), []);
 assert.deepEqual(searchGuide("how do i"), []);

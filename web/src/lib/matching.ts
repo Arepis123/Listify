@@ -184,7 +184,8 @@ export function prettify(raw: string): string {
 
 export interface MatchInput {
   lines: { raw_name: string; is_discount: boolean }[];
-  items: { id: string; name: string }[];
+  /** aka: names merged into the item. A receipt that says "AYDAN" is still the "Susu formula" they became */
+  items: { id: string; name: string; aka?: string[] }[];
   aliases: Map<string, string>; // receiptKey -> item_name
   /**
    * Names the household already uses. A line that isn't on the list (and has no learned alias)
@@ -228,10 +229,11 @@ export function matchLines({ lines, items, aliases, known = [] }: MatchInput): M
     if (line.is_discount) return;
     const alias = aliases.get(receiptKey(line.raw_name));
     items.forEach((item, ii) => {
-      let s = score(item.name, line.raw_name);
+      const names = [item.name, ...(item.aka ?? [])];
+      let s = Math.max(...names.map((n) => score(n, line.raw_name)));
       if (alias) {
         if (alias.toLowerCase() === item.name.toLowerCase()) s = 1;
-        else s = Math.max(s, score(item.name, alias));
+        else s = Math.max(s, ...names.map((n) => score(n, alias)));
       }
       if (s >= MATCH_THRESHOLD) pairs.push({ li, ii, s });
     });

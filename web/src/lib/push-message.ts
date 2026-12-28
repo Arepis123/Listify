@@ -82,6 +82,14 @@ export function exportMessage(job: { id: string; period: string }, household: st
   };
 }
 
+/** The app itself has something new (lib/whats-new.ts). */
+export function updateMessage(update: { date: string; summary: string }): PushMessage {
+  return {
+    title: "What's new in Listify", body: update.summary,
+    url: "/settings/guide/whats-new", tag: `update-${update.date}`,
+  };
+}
+
 /**
  * "Close to December's budget" / "Over December's budget". `push` names the household (someone can
  * be in several); `own` is for the person who just added the spending, who is looking at it.

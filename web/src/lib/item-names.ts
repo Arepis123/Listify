@@ -23,6 +23,7 @@ function words(name: string): string[] {
 /**
  * The same key for names that mean the same item: "Apples", "apple ", "APPLE" -> "apple". Names
  * without any Latin letters or numbers ("牛奶") are their own key, not all the same empty one.
+ * Must stay identical to item_key() in supabase/migrations/20261229010000_merge_items.sql.
  */
 export function itemKey(name: string): string {
   return words(name).map(singular).join(" ") || name.trim().toLowerCase();
@@ -55,6 +56,8 @@ export interface Known {
   name: string;
   /** how often it was bought / listed: more first */
   count: number;
+  /** names that were merged into it (Prices → Merge items): typing one still finds it */
+  aka?: string[];
 }
 
 /** Names from history, one per item (same key), keeping the spelling used most. */
@@ -75,17 +78,40 @@ export function knownNames(names: string[]): Known[] {
   }).sort((a, b) => b.count - a.count || a.name.localeCompare(b.name));
 }
 
+/** A merge made in Prices → Merge items: from_name is now called to_name. */
+export interface Merge { from_key: string; from_name: string; to_name: string }
+
+/** Known names with the names merged into each. A kept name that wasn't used lately is added. */
+export function withMerged(known: Known[], merges: Merge[]): Known[] {
+  const byKey = new Map(known.map((k) => [itemKey(k.name), { ...k }]));
+  for (const m of merges) {
+    const key = itemKey(m.to_name);
+    const k = byKey.get(key) ?? { name: m.to_name, count: 0 };
+    byKey.set(key, { ...k, aka: [...(k.aka ?? []), m.from_name] });
+  }
+  return [...byKey.values()];
+}
+
+/** The name something goes by now: what it was merged into, or else the name itself. */
+export function currentName(name: string, known: Known[]): string {
+  const key = itemKey(name);
+  return known.find((k) => k.aka?.some((a) => itemKey(a) === key))?.name ?? name;
+}
+
 export interface Suggestion {
   name: string;
   /** already on this list (by key) */
   onList: boolean;
+  /** what was typed is this name, which was merged into `name` */
+  aka?: string;
 }
 
 /**
  * Up to `limit` known names for what's being typed. Every typed word must match the start of a
  * word in the name (singular/plural alike), or, for a whole Malay/English word, its translation:
  * "appl" / "apples" / "epal" all find "Apples"; "sauce" finds "Kimball Tomato Sauce".
- * Names starting with what's typed come first, then the most used.
+ * Names starting with what's typed come first, then the most used. A name that was merged into
+ * another finds that one.
  */
 export function suggest(typed: string, known: Known[], onListKeys: Set<string>, limit = 5): Suggestion[] {
   const q = words(splitAmount(typed).name);
@@ -100,10 +126,9 @@ export function suggest(typed: string, known: Known[], onListKeys: Set<string>, 
     return [...out];
   });
 
-  const scored: { s: Suggestion; rank: number; count: number }[] = [];
-  for (const k of known) {
-    if (k.name.toLowerCase() === typedText) continue; // exactly what's typed: nothing to suggest
-    const nw = words(k.name);
+  /** How well a name fits (0 best), or null when it doesn't. */
+  const rankOf = (name: string): number | null => {
+    const nw = words(name);
     const nws = nw.map(singular);
     let direct = true;
     const ok = q.every((t, i) => {
@@ -111,14 +136,24 @@ export function suggest(typed: string, known: Known[], onListKeys: Set<string>, 
       direct = false;
       return alts[i].some((a) => nws.includes(a));
     });
-    if (!ok) continue;
-    const key = itemKey(k.name);
-    const rank =
-      key === typedKey ? 0 // "apple" typed, "Apples" known: the one to pick
+    if (!ok) return null;
+    return itemKey(name) === typedKey ? 0 // "apple" typed, "Apples" known: the one to pick
       : direct && nw[0].startsWith(q[0]) ? 1
       : direct ? 2
       : 3; // found through a translation
-    scored.push({ s: { name: k.name, onList: onListKeys.has(key) }, rank, count: k.count });
+  };
+
+  const scored: { s: Suggestion; rank: number; count: number }[] = [];
+  for (const k of known) {
+    if (k.name.toLowerCase() === typedText) continue; // exactly what's typed: nothing to suggest
+    let rank = rankOf(k.name);
+    let aka: string | undefined;
+    for (const a of k.aka ?? []) {
+      const r = rankOf(a);
+      if (r !== null && (rank === null || r < rank)) { rank = r; aka = a; }
+    }
+    if (rank === null) continue;
+    scored.push({ s: { name: k.name, onList: onListKeys.has(itemKey(k.name)), ...(aka ? { aka } : {}) }, rank, count: k.count });
   }
   return scored
     .sort((a, b) => a.rank - b.rank || b.count - a.count || a.s.name.localeCompare(b.s.name))

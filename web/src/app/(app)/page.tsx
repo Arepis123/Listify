@@ -9,6 +9,8 @@ import { PastTrips } from "./past-trips";
 import { ListsHeader } from "./lists-header";
 import { loadKnownStores } from "@/lib/known-names";
 import { GoneNotice } from "./gone-notice";
+import { NewsNote } from "./news-note";
+import { unseenUpdate } from "@/lib/whats-new";
 import { cn } from "@/lib/utils";
 
 export default async function HomePage(props: PageProps<"/">) {
@@ -16,15 +18,16 @@ export default async function HomePage(props: PageProps<"/">) {
   const search = (q ?? "").trim().slice(0, 100);
   const { supabase, household, households } = await requireHousehold();
   // active lists in full; past trips in batches of 50 (more load while scrolling)
-  const [active, past, stores] = await Promise.all([
+  const [active, past, stores, news] = await Promise.all([
     activeLists(supabase, household.id, search), pastTrips(supabase, household.id, null, search),
-    loadKnownStores(supabase, household.id),
+    loadKnownStores(supabase, household.id), search ? null : unseenUpdate(supabase),
   ]);
 
   return (
     <main className="px-4 pt-6">
       {gone && <GoneNotice />}
       <ListsHeader households={households} activeId={household.id} search={search} stores={stores} />
+      {news && <NewsNote date={news.date} summary={news.summary} />}
 
       {search && active.length === 0 && past.lists.length === 0 && (
         <Empty className="border border-dashed">

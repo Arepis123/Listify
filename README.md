@@ -31,6 +31,13 @@ data (nothing is saved), before setting up a household. It's remembered on the a
 text is all in `web/src/lib/guide.ts`. Its test fails when the guide names a button or a page the
 app doesn't have, so after renaming a button, run it and update the guide.
 
+**What's new.** To tell everyone about an update, add an entry at the top of
+`web/src/lib/whats-new.ts` with the day it goes live. A note then shows above the lists, once per
+person, until they open or close it; new accounts don't get it (they see the tour). Phones with
+"New features" on also get one notification, unless that person has seen the note already: it's
+sent by `/api/keep-awake` when it next runs in the daytime (about 8 am or 4 pm in Malaysia).
+Past updates stay under Settings → How Listify works → What's new.
+
 **Personal space.** Besides shared households, each person can open a private space (the
 switcher above "Shopping lists", or Settings → Switch or join). It's a household only they are in and
 nobody can join, so its lists, receipts, spending and prices stay private.
@@ -57,11 +64,11 @@ whoever asked gets a notification, and can save the file from that page for 7 da
 cut off is taken up again when the page is open, or by `/api/keep-awake`, which also deletes old
 files. It's a copy to keep or work with; it can't be loaded back in.
 
-**Notifications.** Settings → Notifications has three switches per device: **Household lists**
+**Notifications.** Settings → Notifications has four switches per device: **Household lists**
 (someone creates a list, or adds / changes / removes items; batched into one message per list
 after a pause, never for your own changes or for ticks), **Receipts** (ready to review, or
-couldn't be read) and **Budget** (80% used, and used up: once each a month; whoever added the
-spending sees it in the app instead). Web Push: free, no extra service. On iPhone it only works in the Home Screen
+couldn't be read), **Budget** (80% used, and used up: once each a month; whoever added the
+spending sees it in the app instead) and **New features** (see What's new). Web Push: free, no extra service. On iPhone it only works in the Home Screen
 app (iOS 16.4+), and only in production builds (the service worker isn't registered by `next dev`).
 
 **Store aisle order.** Settings → Categories → "Order for" a store sets the category order for
@@ -76,6 +83,12 @@ one receipt. Each part costs one more pass on the free server, so it takes a lit
 weight (`0.385 KG X 5.99`) it's read automatically; when it only prints the total, type the
 weight from the price sticker on the review screen (`0.385` or `385g`). Once an item has been
 bought by weight, its line asks for the weight every time, and Price history compares it per kg.
+
+**Same item, two names?** Prices → Merge items: pick "Susu formula" and "Susu aydan" and the name
+to keep. There's no table of items (an item is its name), so merging renames the list items,
+receipt lines and learned receipt texts, and `item_merges` remembers it: database triggers turn the
+old name into the kept one whatever saves it (typing, a phone that was offline, a receipt).
+Renamed rows keep their old name in `merged_from`, so Merged names → Separate puts them back.
 
 **No signal in the shop?** Ticks and newly added items are saved on the phone and synced when the
 connection returns (if someone else added the same item meanwhile, it stays one item), and a service worker (`web/public/sw.js`, production builds only) keeps the last copy of each
@@ -167,10 +180,11 @@ cd web && npx tsx src/lib/export-period.test.ts # which months an export covers
 cd web && npx tsx src/lib/prices.test.ts     # per-kg prices, weights from stickers
 cd web && npx tsx src/lib/push-message.test.ts # notification text
 cd web && npx tsx src/lib/list-name.test.ts  # default list names
-cd web && npx tsx src/lib/item-names.test.ts # Apple = Apples, Add-field suggestions
+cd web && npx tsx src/lib/item-names.test.ts # Apple = Apples, merged names, Add-field suggestions
 cd web && npx tsx src/lib/store-names.test.ts # store names from receipts
 cd web && npx tsx src/lib/store-layouts.test.ts # category order per store
 cd web && npx tsx src/lib/guide.test.ts      # the guide matches the app
+cd web && npx tsx src/lib/whats-new.test.ts  # announcements: order, links, shown once
 ```
 
 ## Free-tier notes

@@ -1,6 +1,6 @@
 // Run: npx tsx src/lib/item-names.test.ts
 import assert from "node:assert/strict";
-import { itemKey, knownNames, singular, splitAmount, suggest } from "./item-names";
+import { currentName, itemKey, knownNames, singular, splitAmount, suggest, withMerged } from "./item-names";
 
 // singular / plural treated alike
 for (const [a, b] of [["apples", "apple"], ["tomatoes", "tomato"], ["potatoes", "potato"], ["berries", "berry"],
@@ -46,5 +46,19 @@ assert.deepEqual(names("telur"), ["Eggs (30)"]); // Malay -> English
 assert.deepEqual(suggest("appl", known, new Set(["apple"])), [{ name: "Apples", onList: true }]);
 assert.ok(suggest("e", known, new Set()).length === 0);
 assert.ok(suggest("eggs", knownNames(Array(10).fill("Eggs")), new Set(), 5).length === 0);
+
+// merged names: "Susu aydan" was merged into "Susu formula", which nothing is lost by typing
+const merge = (from_name: string, to_name: string) => ({ from_key: itemKey(from_name), from_name, to_name });
+const after = withMerged(knownNames(["Susu formula", "Susu formula", "Susu pekat", "Roti"]),
+  [merge("Susu aydan", "Susu formula"), merge("Formula bayi", "Susu formula"), merge("Teh", "Teh tarik")]);
+assert.deepEqual(after.find((k) => k.name === "Susu formula"), { name: "Susu formula", count: 2, aka: ["Susu aydan", "Formula bayi"] });
+assert.deepEqual(after.find((k) => k.name === "Teh tarik"), { name: "Teh tarik", count: 0, aka: ["Teh"] }); // not used lately
+assert.equal(currentName("susu Aydan ", after), "Susu formula");
+assert.equal(currentName("Susu aydans", after), "Susu formula"); // singular / plural alike
+assert.equal(currentName("Susu pekat", after), "Susu pekat");
+assert.equal(currentName("Susu", after), "Susu"); // only the whole name
+assert.deepEqual(suggest("susu ay", after, new Set()), [{ name: "Susu formula", onList: false, aka: "Susu aydan" }]);
+assert.deepEqual(suggest("2 susu aydan", after, new Set(["susu formula"])), [{ name: "Susu formula", onList: true, aka: "Susu aydan" }]);
+assert.deepEqual(suggest("susu", after, new Set()), [{ name: "Susu formula", onList: false }, { name: "Susu pekat", onList: false }]);
 
 console.log("item-names tests passed");

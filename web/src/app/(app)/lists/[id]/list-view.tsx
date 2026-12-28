@@ -24,7 +24,7 @@ import { ConfirmDialog } from "@/components/confirm-dialog";
 import { cn } from "@/lib/utils";
 import type { ListSize } from "@/lib/list-size";
 import { keepOcrAwake, pingOcr } from "@/lib/ocr-wake";
-import { type Known, itemKey } from "@/lib/item-names";
+import { type Known, currentName, itemKey } from "@/lib/item-names";
 import { type Entry, NOTE_MAX, type PastedItem, foldInto, parseEntry } from "@/lib/entry";
 import { AddItemField } from "./add-item-field";
 import { ItemRow } from "./item-row";
@@ -222,7 +222,7 @@ export function ListView({ initialList, initialItems, receipt, known, stores, kn
       for (const row of rows) {
         // in another unit ("1 kg" and "2") they can't be put together, so both stay
         const same = there.some((r) => r.id === row.id) ? undefined
-          : there.find((r) => itemKey(r.name) === itemKey(row.name) && (r.unit ?? null) === (row.unit ?? null));
+          : there.find((r) => itemKey(r.name) === itemKey(currentName(row.name, known)) && (r.unit ?? null) === (row.unit ?? null));
         if (!same) { fresh.push(row); continue; }
         const patch: Partial<ListItem> = { ...foldInto(same, row),
           ...(row.checked && !same.checked ? { checked: true, checked_by: row.checked_by, checked_at: row.checked_at } : {}) };
@@ -430,12 +430,17 @@ export function ListView({ initialList, initialItems, receipt, known, stores, kn
 
   function addItem(raw: string) {
     if (!raw.trim()) return;
-    const parsed = parseEntry(raw);
+    const typed = parseEntry(raw);
+    // merged into another name (Prices → Merge items): added as that one
+    const parsed = { ...typed, name: currentName(typed.name, known) };
     // already on the list ("Tomato" vs "Tomatoes" count as the same): never a second row
     const existing = items.find((i) => itemKey(i.name) === itemKey(parsed.name));
     if (existing) return addToExisting(existing, parsed);
     setEntry("");
     inputRef.current?.focus();
+    if (parsed.name !== typed.name) {
+      toast(`Added as ${parsed.name}`, { id: "merged", description: `${typed.name} was merged into it.` });
+    }
     addRows([newItem(parsed, lastPosition() + 1)]);
   }
 
@@ -496,7 +501,11 @@ export function ListView({ initialList, initialItems, receipt, known, stores, kn
     const patch: Partial<ListItem> = {};
     const note = rawNote.trim().slice(0, NOTE_MAX) || null;
     if (note !== (item.note || null)) patch.note = note;
-    const name = rawName.trim().slice(0, 120);
+    const typed = rawName.trim().slice(0, 120);
+    const name = currentName(typed, known);
+    if (name === item.name && name !== typed) {
+      toast(`${typed} was merged into ${name}`, { id: "merged", description: "To use both names, separate them in Prices, under Merge items." });
+    }
     if (name && name !== item.name) {
       const other = items.find((i) => i.id !== item.id && itemKey(i.name) === itemKey(name));
       if (other) toast(`${other.name} is already on the list`, { id: "dup", description: "Change its amount instead of adding it twice." });

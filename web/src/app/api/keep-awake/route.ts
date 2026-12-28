@@ -1,6 +1,8 @@
 import { after, NextResponse } from "next/server";
 import { deleteOldExports, resumeExports } from "@/lib/export-job";
+import { announceUpdate } from "@/lib/push";
 import { createAdminClient } from "@/lib/supabase/admin";
+import { UPDATES, isDaytime } from "@/lib/whats-new";
 
 export const dynamic = "force-dynamic";
 export const maxDuration = 60;
@@ -23,6 +25,8 @@ export async function GET(req: Request) {
   }
   // exports that were cut off with nobody watching, and files past their week
   after(async () => { await deleteOldExports(); await resumeExports(); });
+  // a new version went live with something to tell: once per phone, and not at night
+  if (UPDATES.length && isDaytime(new Date())) after(() => announceUpdate(db, UPDATES[0]));
   // and some more tidying: which budget alerts were sent only matters during their own month
   const old = new Date(Date.now() - 62 * 86_400_000).toISOString().slice(0, 10);
   results.push(await db.from("budget_alerts").delete().lt("month", old));

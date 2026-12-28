@@ -1,7 +1,8 @@
 import "server-only";
 import webpush from "web-push";
 import type { SupabaseClient } from "@supabase/supabase-js";
-import type { PushMessage } from "@/lib/push-message";
+import { type PushMessage, updateMessage } from "@/lib/push-message";
+import { type Update, hasSeen } from "@/lib/whats-new";
 
 export { budgetMessage, exportMessage, listMessage, receiptMessage } from "@/lib/push-message";
 
@@ -59,6 +60,29 @@ export async function notifyUser(admin: SupabaseClient, userId: string, msg: Pus
     return await send(admin, subs ?? [], msg);
   } catch (e) {
     console.error("push: could not notify", e);
+    return 0;
+  }
+}
+
+/**
+ * Tell every device about an update of the app, once: safe to call as often as you like. People
+ * who opened or closed "What's new" already aren't told again. Never throws.
+ */
+export async function announceUpdate(admin: SupabaseClient, update: Update): Promise<number> {
+  try {
+    if (!configured()) return 0;
+    // marked as sent first, in one step: better to miss a device than to tell it twice
+    const { data: subs, error } = await admin.from("push_subscriptions").update({ update_sent: update.date })
+      .eq("notify_updates", true).or(`update_sent.is.null,update_sent.lt.${update.date}`)
+      .select("endpoint, p256dh, auth, user_id");
+    if (error) throw new Error(error.message);
+    const seen = new Map(await Promise.all([...new Set((subs ?? []).map((s) => s.user_id as string))].map(async (id) => {
+      const { data } = await admin.auth.admin.getUserById(id);
+      return [id, hasSeen(data.user?.user_metadata, [update])] as const;
+    })));
+    return await send(admin, (subs ?? []).filter((s) => !seen.get(s.user_id)), updateMessage(update));
+  } catch (e) {
+    console.error("push: could not announce the update", e);
     return 0;
   }
 }

@@ -11,13 +11,14 @@ import { createAdminClient } from "@/lib/supabase/admin";
 import type { Category, List, Receipt } from "@/lib/types";
 import { deleteHouseholdExports } from "@/lib/export-job";
 import { deleteHouseholdPhotos, deletePhotos, uploadTargets } from "@/lib/photos";
-import { foldInto } from "@/lib/entry";
+import { combineSame, foldInto } from "@/lib/entry";
 import { itemKey } from "@/lib/item-names";
 import { guessCategoryFor } from "@/lib/categories";
 import { alertLevel, parseAmount } from "@/lib/budget";
 import { checkBudget } from "@/lib/budget-alert";
 import { localDate, receiptDate } from "@/lib/spending";
 import { loadMonthSpent } from "@/lib/spending-data";
+import { UPDATES } from "@/lib/whats-new";
 
 export type FormState = { error?: string; ok?: string } | undefined;
 
@@ -29,9 +30,20 @@ const TOUR_NEXT = new Set(["/", "/onboarding", "/settings/guide"]);
 /** Welcome tour: Skip / Get started. Remembered on the account, so other devices skip it too. */
 export async function finishTour(form: FormData) {
   const supabase = await createClient();
-  await supabase.auth.updateUser({ data: { tour_seen: true } });
   const next = String(form.get("next") ?? "/");
+  // to someone new everything is new, so there's no "What's new" to tell them (a replay from the
+  // guide says nothing about that)
+  const news = next === "/settings/guide" ? {} : { news_seen: UPDATES[0]?.date };
+  await supabase.auth.updateUser({ data: { tour_seen: true, ...news } });
   redirect(TOUR_NEXT.has(next) ? next : "/");
+}
+
+/** "What's new" was opened or closed. Remembered on the account, up to the update that was shown. */
+export async function markNewsSeen(date: string) {
+  if (!UPDATES.some((u) => u.date === date)) return;
+  const supabase = await createClient();
+  const { error } = await supabase.auth.updateUser({ data: { news_seen: date } });
+  if (!error) revalidatePath("/");
 }
 
 export async function createHousehold(_: FormState, form: FormData): Promise<FormState> {
@@ -180,7 +192,7 @@ export async function duplicateList(listId: string): Promise<{ id: string } | { 
   ]);
   if (!list) return { error: "List not found" };
   const bought = (items ?? []).filter((i) => i.checked);
-  const copy = bought.length ? bought : (items ?? []);
+  const copy = combineSame(bought.length ? bought : (items ?? []));
 
   const { data, error } = await supabase
     .from("lists")
@@ -257,7 +269,13 @@ export async function moveUnboughtItems(fromListId: string, itemIds: string[], t
   const already: string[] = [];
   for (const i of items) {
     const same = byKey.get(itemKey(i.name));
-    if (!same) { fresh.push(i); continue; }
+    if (!same) {
+      // twice on the trip itself (added under two names, merged since)
+      const twin = fresh.find((f) => itemKey(f.name) === itemKey(i.name) && (f.unit ?? null) === (i.unit ?? null));
+      if (twin) Object.assign(twin, foldInto(twin, i));
+      else fresh.push(i);
+      continue;
+    }
     already.push(same.name);
     const patch = foldInto(same, i);
     if (Object.keys(patch).length) changed.push({ id: same.id, name: same.name, patch });
@@ -340,6 +358,33 @@ export async function categoriseReceiptItems(receiptId: string, lineIds: string[
   }
   await Promise.all([...byCategory].map(([category_id, itemIds]) =>
     supabase.from("list_items").update({ category_id }).in("id", itemIds)));
+}
+
+// ---------- merging items ----------
+
+/**
+ * Prices → Merge items: names that are the same item become one, called `keep` (one of them).
+ * Everything saved under the others moves to it, and typing one of them later gives `keep` too.
+ */
+export async function mergeItems(names: string[], keep: string): Promise<{ ok: true } | { error: string }> {
+  const { supabase, household } = await requireHousehold();
+  if (names.length < 2 || names.length > 100 || !names.includes(keep)) return { error: "Pick at least two items." };
+  const { error } = await supabase.rpc("merge_items", { p_household: household.id, p_names: names, p_keep: keep });
+  if (error) {
+    return { error: error.message === "already merged"
+      ? "One of them was just merged on another phone. Check the names and try again." : error.message };
+  }
+  revalidatePath("/", "layout"); // Lists, Prices and Spending
+  return { ok: true };
+}
+
+/** Undo a merge for one name: what was saved under it goes back to being called that. */
+export async function separateItem(fromKey: string): Promise<{ ok: true } | { error: string }> {
+  const { supabase, household } = await requireHousehold();
+  const { error } = await supabase.rpc("separate_item", { p_household: household.id, p_from_key: fromKey });
+  if (error) return { error: error.message };
+  revalidatePath("/", "layout");
+  return { ok: true };
 }
 
 // ---------- budget ----------

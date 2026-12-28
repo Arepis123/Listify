@@ -1,6 +1,7 @@
 import "server-only";
 import type { SupabaseClient } from "@supabase/supabase-js";
 import { matchLines } from "@/lib/matching";
+import { itemKey } from "@/lib/item-names";
 import { mergeDuplicateLines } from "@/lib/receipt-lines";
 import { loadKnownNames, loadKnownStores } from "@/lib/known-names";
 import { pickStore } from "@/lib/store-names";
@@ -29,7 +30,12 @@ export async function saveOcrResult(supabase: SupabaseClient, receipt: Receipt, 
   const aliases = new Map((aliasRows ?? []).map((a) => [a.receipt_key as string, a.item_name as string]));
   // lines not on the list start out named after a name the household already uses, if it's a
   // confident match ("PISANG CAV" -> "Bananas"); otherwise the receipt text, tidied
-  const matches = matchLines({ lines, items: items ?? [], aliases, known: known.map((k) => k.name) });
+  // (a merged name found here is saved as the one that was kept: see the item_merges migration)
+  const aka = new Map(known.map((k) => [itemKey(k.name), k.aka]));
+  const matches = matchLines({
+    lines, aliases, known: known.flatMap((k) => [k.name, ...(k.aka ?? [])]),
+    items: (items ?? []).map((i) => ({ ...i, aka: aka.get(itemKey(i.name)) })),
+  });
 
   // a re-scan replaces previous lines
   await supabase.from("receipt_lines").delete().eq("receipt_id", receipt.id);

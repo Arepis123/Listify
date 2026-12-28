@@ -81,7 +81,10 @@ export function AddItemField({ value, onChange, onAdd, onPasteList, placeholder,
                 onClick={() => pick(s.name)}
                 className={cn("flex w-full items-center gap-3 px-3 py-2.5 text-left text-sm active:bg-muted",
                   i === active && "bg-muted")}>
-                <span className="min-w-0 flex-1 truncate">{s.name}</span>
+                <span className="min-w-0 flex-1 truncate">
+                  {s.name}
+                  {s.aka && <span className="text-muted-foreground"> ({s.aka})</span>}
+                </span>
                 {s.onList && <span className="text-muted-foreground shrink-0 text-xs">On list</span>}
               </button>
             </li>

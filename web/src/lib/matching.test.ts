@@ -47,3 +47,10 @@ console.log("matching ok", r.map((x) => `${x.item_name}:${x.match_score}`).join(
   if (a[0].item_name !== "Pisang Cavendish") throw new Error("alias should win");
   console.log("name guess ok");
 }
+
+// a receipt that prints the old name still finds the item it was merged into
+const merged = matchLines({
+  lines: [{ raw_name: "AYDAN GOLD 900G", is_discount: false }, { raw_name: "ROTI", is_discount: false }],
+  items: [{ id: "bread", name: "Bread" }, { id: "formula", name: "Susu formula", aka: ["Susu aydan", "Aydan"] }], aliases: new Map(),
+});
+assert.deepEqual(merged.map((m) => [m.matched_item_id, m.item_name]), [["formula", "Susu formula"], ["bread", "Bread"]]);
