@@ -1,5 +1,7 @@
+import Link from "next/link";
 import { Search, ShoppingBasket } from "lucide-react";
 import { requireHousehold } from "@/lib/household";
+import { buttonVariants } from "@/components/ui/button";
 import { Empty, EmptyDescription, EmptyHeader, EmptyMedia, EmptyTitle } from "@/components/ui/empty";
 import { activeLists, pastTrips } from "@/lib/lists";
 import { ListRow } from "./list-row";
@@ -7,6 +9,7 @@ import { PastTrips } from "./past-trips";
 import { ListsHeader } from "./lists-header";
 import { loadKnownStores } from "@/lib/known-names";
 import { GoneNotice } from "./gone-notice";
+import { cn } from "@/lib/utils";
 
 export default async function HomePage(props: PageProps<"/">) {
   const { q, gone } = (await props.searchParams) as { q?: string; gone?: string };
@@ -40,6 +43,7 @@ export default async function HomePage(props: PageProps<"/">) {
             <EmptyTitle>No lists yet</EmptyTitle>
             <EmptyDescription>Tap + to start a list, or to scan a receipt from a trip without one.</EmptyDescription>
           </EmptyHeader>
+          <Link href="/settings/guide" className={cn(buttonVariants({ variant: "outline", size: "sm" }))}>How Listify works</Link>
         </Empty>
       )}
 

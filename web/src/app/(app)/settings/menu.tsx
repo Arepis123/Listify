@@ -29,12 +29,14 @@ export function SettingsRow({ href, icon: Icon, label, value }: {
   );
 }
 
-/** Top of a settings sub-page: back to Settings, title, and a line saying what's here. */
-export function SubpageHeader({ title, description }: { title: string; description?: string }) {
+/** Top of a settings sub-page: back to Settings (or `back`), title, and a line saying what's here. */
+export function SubpageHeader({ title, description, back = { href: "/settings", label: "Settings" } }: {
+  title: string; description?: string; back?: { href: string; label: string };
+}) {
   return (
     <header className="mb-5">
       <div className="flex items-center gap-1">
-        <Link href="/settings" aria-label="Back to Settings"
+        <Link href={back.href} aria-label={`Back to ${back.label}`}
           className={cn(buttonVariants({ variant: "ghost", size: "icon" }), "-ml-2 shrink-0")}>
           <ChevronLeft className="size-5" />
         </Link>

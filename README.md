@@ -24,7 +24,12 @@ supabase/     Postgres schema, RLS, storage   → Supabase (free)
 
 **First time?** New accounts see a short tour (`/welcome`): four swipeable steps with example
 data (nothing is saved), before setting up a household. It's remembered on the account
-(`tour_seen` in the user's metadata) and can be replayed from Settings → How Listify works.
+(`tour_seen` in the user's metadata) and can be replayed from the guide.
+
+**Guide.** Settings → How Listify works: every feature step by step, by topic, with a search
+(English and Malay words) and practice lists to try the gestures on, where nothing is saved. The
+text is all in `web/src/lib/guide.ts`. Its test fails when the guide names a button or a page the
+app doesn't have, so after renaming a button, run it and update the guide.
 
 **Personal space.** Besides shared households, each person can open a private space (the
 switcher above "Shopping lists", or Settings → Switch or join). It's a household only they are in and
@@ -165,6 +170,7 @@ cd web && npx tsx src/lib/list-name.test.ts  # default list names
 cd web && npx tsx src/lib/item-names.test.ts # Apple = Apples, Add-field suggestions
 cd web && npx tsx src/lib/store-names.test.ts # store names from receipts
 cd web && npx tsx src/lib/store-layouts.test.ts # category order per store
+cd web && npx tsx src/lib/guide.test.ts      # the guide matches the app
 ```
 
 ## Free-tier notes

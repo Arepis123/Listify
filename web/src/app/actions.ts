@@ -24,7 +24,7 @@ export type FormState = { error?: string; ok?: string } | undefined;
 // ---------- onboarding ----------
 
 /** Where the welcome tour may continue to (never an outside address). */
-const TOUR_NEXT = new Set(["/", "/onboarding", "/settings"]);
+const TOUR_NEXT = new Set(["/", "/onboarding", "/settings/guide"]);
 
 /** Welcome tour: Skip / Get started. Remembered on the account, so other devices skip it too. */
 export async function finishTour(form: FormData) {

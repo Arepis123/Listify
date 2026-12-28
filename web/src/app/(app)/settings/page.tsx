@@ -68,7 +68,7 @@ export default async function SettingsPage() {
       </SettingsGroup>
 
       <SettingsGroup>
-        <SettingsRow href="/welcome?replay=1" icon={CircleHelp} label="How Listify works" />
+        <SettingsRow href="/settings/guide" icon={CircleHelp} label="How Listify works" />
       </SettingsGroup>
     </main>
   );
