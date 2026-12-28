@@ -9,7 +9,7 @@ import { money, qty as fmtQty } from "@/lib/format";
 import type { Category, List, ListItem, Receipt } from "@/lib/types";
 import { UNCATEGORISED, guessCategoryFor } from "@/lib/categories";
 import { deleteList, duplicateList } from "../../../actions";
-import { Check, ChevronLeft, CloudOff, Copy, Minus, MoreHorizontal, Pencil, Plus, RotateCcw, Store, Tag, Trash2, X } from "lucide-react";
+import { Check, ChevronLeft, ClipboardPaste, CloudOff, Copy, Minus, MoreHorizontal, Pencil, Plus, RotateCcw, Store, Tag, Trash2, X } from "lucide-react";
 import {
   Dialog, DialogClose, DialogContent, DialogFooter, DialogHeader, DialogTitle,
 } from "@/components/ui/dialog";
@@ -27,12 +27,18 @@ import { cn } from "@/lib/utils";
 import { LIST_SIZE_STYLES, type ListSize } from "@/lib/list-size";
 import { keepOcrAwake, pingOcr } from "@/lib/ocr-wake";
 import { type Known, itemKey } from "@/lib/item-names";
+import { type Entry, NOTE_MAX, type PastedItem, foldInto, parseEntry } from "@/lib/entry";
 import { AddItemField } from "./add-item-field";
 import { StorePicker } from "@/components/store-picker";
 import { useListActivity } from "./use-list-activity";
+import { UnboughtDialog } from "./unbought-dialog";
+import { ListEstimate } from "./list-estimate";
+import { PasteDialog } from "./paste-dialog";
+import { type PriceBook, estimateList } from "@/lib/estimate";
 import {
   type PendingTicks, type Tick, isNetworkFailure, loadPending, sameTick, savePending, withPending,
 } from "@/lib/offline-ticks";
+import { type PendingAdds, changesText, loadAdds, saveAdds, withAdds } from "@/lib/offline-adds";
 import {
   DndContext, KeyboardSensor, MouseSensor, TouchSensor, closestCenter, useSensor, useSensors,
   type DragEndEvent,
@@ -60,6 +66,10 @@ interface Props {
   categories: Category[];
   userId: string;
   memberNames: Record<string, string>;
+  /** what items cost last time, for the estimate */
+  prices: PriceBook;
+  /** what's left of this month's budget; null without one */
+  budgetLeft: { month: string; left: number } | null;
 }
 
 /** crypto.randomUUID only exists on https/localhost; phones on the LAN dev server use http */
@@ -72,31 +82,22 @@ function uuid(): string {
   return `${h.slice(0, 8)}-${h.slice(8, 12)}-${h.slice(12, 16)}-${h.slice(16, 20)}-${h.slice(20)}`;
 }
 
-/** "2 milk", "milk x2", "1.5 kg chicken" -> { name, quantity, unit } */
-function parseEntry(raw: string): { name: string; quantity: number; unit: string | null } {
-  let s = raw.trim();
-  let quantity = 1;
-  let unit: string | null = null;
-  let m = s.match(/^(\d+(?:[.,]\d+)?)\s*(kg|g|l|ml|pcs|pack|pkt|btl|tin)?\s+(.+)$/i);
-  if (m) {
-    quantity = Number(m[1].replace(",", "."));
-    unit = m[2]?.toLowerCase() ?? null;
-    s = m[3];
-  } else if ((m = s.match(/^(.+?)\s*[x×]\s*(\d+(?:[.,]\d+)?)$/i))) {
-    s = m[1];
-    quantity = Number(m[2].replace(",", "."));
-  }
-  return { name: s.charAt(0).toUpperCase() + s.slice(1), quantity: quantity > 0 ? quantity : 1, unit };
-}
+/** Give up on a save after this long and keep it on the phone: weak signal can hang for a minute. */
+const SEND_TIMEOUT_MS = 15_000;
 
-/** "2 tomatoes", "1.5 kg ayam", "eggs x2": an amount was typed (not just the name) */
-function hasAmount(raw: string): boolean {
-  return /^\s*\d/.test(raw) || /[x×]\s*\d+(?:[.,]\d+)?\s*$/i.test(raw);
+/** What came of sending queued items */
+interface Sent { added: string[]; refused: string[]; merged: number; offline: boolean }
+
+/** The columns an item is saved with */
+function toRow({ id, list_id, household_id, name, quantity, unit, note, category_id, position,
+  checked, checked_by, checked_at, unit_price, line_total }: ListItem) {
+  return { id, list_id, household_id, name, quantity, unit, note, category_id, position,
+    checked, checked_by, checked_at, unit_price, line_total };
 }
 
 interface Section { key: string; title: string; items: ListItem[] }
 
-export function ListView({ initialList, initialItems, receipt, known, stores, knownCategories, categories, userId, memberNames, listSize }: Props) {
+export function ListView({ initialList, initialItems, receipt, known, stores, knownCategories, categories, userId, memberNames, listSize, prices, budgetLeft }: Props) {
   const supabase = createClient();
   const router = useRouter();
   const [list, setList] = useState(initialList);
@@ -105,6 +106,9 @@ export function ListView({ initialList, initialItems, receipt, known, stores, kn
   const report = useListActivity(initialList.id, initialList.created_at, initialItems.length);
   const [entry, setEntry] = useState("");
   const [confirmDelete, setConfirmDelete] = useState(false);
+  const [movingUnbought, setMovingUnbought] = useState(false);
+  /** text in the "Paste a list" dialog when it opens; null while it's closed */
+  const [pasting, setPasting] = useState<string | null>(null);
   const [renaming, setRenaming] = useState(false);
   const [choosingStore, setChoosingStore] = useState(false);
   const [storeDraft, setStoreDraft] = useState("");
@@ -126,6 +130,39 @@ export function ListView({ initialList, initialItems, receipt, known, stores, kn
   const flushing = useRef(false);
   const pendingCount = Object.keys(pending).length;
 
+  // ---- items added without signal: kept the same way ----
+  const [adds, setAddsState] = useState<PendingAdds>({});
+  const addsRef = useRef<PendingAdds>({});
+  /** adds are sent one batch after another, so a retry never overlaps a first try */
+  const sending = useRef<Promise<unknown>>(Promise.resolve());
+  const addCount = Object.keys(adds).length;
+  const waiting = pendingCount + addCount;
+  // with signal a save takes a moment: only mention it when it's taking long
+  const [slow, setSlow] = useState(false);
+  useEffect(() => {
+    if (!waiting) return;
+    const t = setTimeout(() => setSlow(true), 2000);
+    return () => { clearTimeout(t); setSlow(false); };
+  }, [waiting > 0]); // eslint-disable-line react-hooks/exhaustive-deps
+
+  function setAdds(next: PendingAdds) {
+    addsRef.current = next;
+    setAddsState(next);
+    saveAdds(list.id, next);
+  }
+  function dropAdd(id: string) {
+    const rest = { ...addsRef.current };
+    delete rest[id];
+    setAdds(rest);
+  }
+  /** Change an item that hasn't been sent yet: it's sent as it is by then. False if it's saved already. */
+  function patchAdd(id: string, patch: Partial<ListItem>): boolean {
+    const row = addsRef.current[id];
+    if (!row) return false;
+    setAdds({ ...addsRef.current, [id]: { ...row, ...patch } });
+    return true;
+  }
+
   function setPending(next: PendingTicks) {
     pendingRef.current = next;
     setPendingState(next);
@@ -145,46 +182,144 @@ export function ListView({ initialList, initialItems, receipt, known, stores, kn
       supabase.from("list_items").select("*").eq("list_id", list.id),
       supabase.from("lists").select("*").eq("id", list.id).maybeSingle(),
     ]);
-    if (rows) setItems(withPending(rows as ListItem[], pendingRef.current));
+    if (rows) setItems(withAdds(withPending(rows as ListItem[], pendingRef.current), addsRef.current));
     if (fresh) setList(fresh as List);
   }
 
-  /** send ticks saved on this phone; returns true when none are left */
+  /** Put items on the list and save them; without signal they wait on this phone. */
+  async function addRows(rows: ListItem[]) {
+    if (!rows.length) return;
+    setItems((cur) => [...cur, ...rows.filter((r) => !cur.some((i) => i.id === r.id))]);
+    setAdds({ ...addsRef.current, ...Object.fromEntries(rows.map((r) => [r.id, r])) });
+    finishSend(await sendAdds(rows.map((r) => r.id)));
+  }
+
+  function finishSend(res: Sent) {
+    setOnline(!res.offline);
+    for (const name of res.added) report("added", name);
+    if (res.refused.length) {
+      toast.error(res.refused.length === 1 ? `Couldn't add "${res.refused[0]}"` : `Couldn't add ${res.refused.length} items`);
+    }
+  }
+
+  /** @param late they've been waiting, so someone may have added the same thing meanwhile */
+  function sendAdds(ids: string[], late = false): Promise<Sent> {
+    const run = sending.current.then(() => sendBatch(ids, late));
+    sending.current = run.catch(() => {});
+    return run;
+  }
+
+  async function sendBatch(ids: string[], late: boolean): Promise<Sent> {
+    const out: Sent = { added: [], refused: [], merged: 0, offline: false };
+    const table = () => supabase.from("list_items");
+    const timeout = () => AbortSignal.timeout(SEND_TIMEOUT_MS);
+    let rows = ids.map((id) => addsRef.current[id]).filter((r) => !!r);
+    if (!rows.length) return out;
+
+    if (late) {
+      const res = await table().select("*").eq("list_id", list.id).abortSignal(timeout());
+      if (res.error) return { ...out, offline: true };
+      const there = res.data as ListItem[];
+      const fresh: ListItem[] = [];
+      for (const row of rows) {
+        // in another unit ("1 kg" and "2") they can't be put together, so both stay
+        const same = there.some((r) => r.id === row.id) ? undefined
+          : there.find((r) => itemKey(r.name) === itemKey(row.name) && (r.unit ?? null) === (row.unit ?? null));
+        if (!same) { fresh.push(row); continue; }
+        const patch: Partial<ListItem> = { ...foldInto(same, row),
+          ...(row.checked && !same.checked ? { checked: true, checked_by: row.checked_by, checked_at: row.checked_at } : {}) };
+        if (Object.keys(patch).length) {
+          const saved = await table().update(patch).eq("id", same.id).abortSignal(timeout());
+          if (isNetworkFailure(saved)) return { ...out, offline: true };
+        }
+        dropAdd(row.id);
+        setItems((cur) => cur.filter((i) => i.id !== row.id)); // the row that's there comes with refetch()
+        out.merged++;
+      }
+      rows = fresh;
+      if (!rows.length) return out;
+    }
+
+    const res = await table().insert(rows.map(toRow)).abortSignal(timeout());
+    if (isNetworkFailure(res)) return { ...out, offline: true };
+    if (res.error && rows.length > 1) {
+      // one of them can't be saved: find out which, and save the rest
+      for (const { id } of rows) {
+        const one = await sendBatch([id], false);
+        out.added.push(...one.added);
+        out.refused.push(...one.refused);
+        if (one.offline) return { ...out, offline: true };
+      }
+      return out;
+    }
+    // it did arrive last time, only the answer got lost
+    const arrived = res.error?.code === "23505";
+    if (res.error && !arrived) {
+      const [row] = rows;
+      dropAdd(row.id);
+      setItems((cur) => cur.filter((i) => i.id !== row.id));
+      return { ...out, refused: [row.name] };
+    }
+    for (const row of rows) {
+      // ticked, changed or removed on this phone while it was on its way
+      let sent: ListItem | null = arrived ? null : row;
+      for (let now = addsRef.current[row.id]; now && now !== sent; now = addsRef.current[row.id]) {
+        const { name, quantity, unit, note, category_id, position, checked, checked_by, checked_at } = now;
+        const saved = await table().update({ name, quantity, unit, note, category_id, position,
+          ...(sent || checked ? { checked, checked_by, checked_at } : {}) }).eq("id", row.id).abortSignal(timeout());
+        if (isNetworkFailure(saved)) return { ...out, offline: true };
+        sent = now;
+      }
+      if (addsRef.current[row.id]) { dropAdd(row.id); out.added.push(row.name); }
+      else await table().delete().eq("id", row.id).abortSignal(timeout());
+    }
+    return out;
+  }
+
+  /** send what's saved on this phone; returns true when nothing is left */
   async function flush(): Promise<boolean> {
-    const entries = Object.entries(pendingRef.current);
-    if (!entries.length) return true;
+    const left = () => Object.keys(pendingRef.current).length + Object.keys(addsRef.current).length;
+    if (!left()) return true;
     if (flushing.current) return false;
     flushing.current = true;
-    let sent = 0;
-    let stillOffline = false;
+    let ticks = 0;
+    let sent: Sent = { added: [], refused: [], merged: 0, offline: false };
     try {
-      for (const [id, tick] of entries) {
+      if (Object.keys(addsRef.current).length) {
+        sent = await sendAdds(Object.keys(addsRef.current), true);
+        finishSend(sent);
+      }
+      for (const [id, tick] of sent.offline ? [] : Object.entries(pendingRef.current)) {
         const res = await supabase.from("list_items").update(tick).eq("id", id);
-        if (isNetworkFailure(res)) { stillOffline = true; break; }
+        if (isNetworkFailure(res)) { sent.offline = true; break; }
         settle(id, tick); // saved, or refused (e.g. item deleted meanwhile): either way, stop retrying
-        if (!res.error) sent++;
+        if (!res.error) ticks++;
       }
     } finally {
       flushing.current = false;
     }
-    setOnline(!stillOffline);
-    if (sent && !stillOffline) {
-      toast.success(`${sent} tick${sent === 1 ? "" : "s"} synced`);
+    setOnline(!sent.offline);
+    const items = sent.added.length + sent.merged;
+    if (items + ticks && !sent.offline) {
+      toast.success(`${changesText(items, ticks)} synced`);
       refetch();
     }
-    return !stillOffline && Object.keys(pendingRef.current).length === 0;
+    return !sent.offline && !left();
   }
 
   useEffect(() => {
-    // ticks left over from last time (app closed or reloaded while offline). Read after
+    // ticks and items left over from last time (app closed or reloaded while offline). Read after
     // hydration: localStorage doesn't exist on the server.
     queueMicrotask(() => {
       setOnline(navigator.onLine); // e.g. reopened from the offline copy
       const saved = loadPending(list.id);
-      if (!Object.keys(saved).length) return;
+      const added = loadAdds(list.id);
+      if (!Object.keys(saved).length && !Object.keys(added).length) return;
       pendingRef.current = saved;
       setPendingState(saved);
-      setItems((cur) => withPending(cur, saved));
+      addsRef.current = added;
+      setAddsState(added);
+      setItems((cur) => withAdds(withPending(cur, saved), added));
       flush();
     });
     const goOnline = () => { setOnline(true); flush().then(() => refetch()); };
@@ -206,13 +341,13 @@ export function ListView({ initialList, initialItems, receipt, known, stores, kn
     // eslint-disable-next-line react-hooks/exhaustive-deps -- once per list
   }, [list.id]);
 
-  // iPhones don't always fire "online" when signal returns, so keep retrying while ticks wait
+  // iPhones don't always fire "online" when signal returns, so keep retrying while changes wait
   useEffect(() => {
-    if (!pendingCount) return;
+    if (!waiting) return;
     const t = setInterval(() => { flush(); }, 15_000);
     return () => clearInterval(t);
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [pendingCount > 0]);
+  }, [waiting > 0]);
 
   // ---- live sync with other household members ----
   useEffect(() => {
@@ -224,7 +359,8 @@ export function ListView({ initialList, initialItems, receipt, known, stores, kn
           setItems((cur) => {
             if (payload.eventType === "DELETE") return cur.filter((i) => i.id !== (payload.old as ListItem).id);
             // a change from someone else must not undo a tick this phone hasn't sent yet
-            const [row] = withPending([payload.new as ListItem], pendingRef.current);
+            const fresh = payload.new as ListItem;
+            const row = addsRef.current[fresh.id] ?? withPending([fresh], pendingRef.current)[0];
             const exists = cur.some((i) => i.id === row.id);
             return exists ? cur.map((i) => (i.id === row.id ? row : i)) : [...cur, row];
           });
@@ -261,6 +397,7 @@ export function ListView({ initialList, initialItems, receipt, known, stores, kn
     return out;
   }, [items, mode, categories, catById]);
 
+  const estimate = useMemo(() => estimateList(items, prices), [items, prices]);
   const onListKeys = useMemo(() => new Set(items.map((i) => itemKey(i.name))), [items]);
   const checkedCount = items.filter((i) => i.checked).length;
   const spent = items.reduce((s, i) => s + Number(i.line_total ?? 0), 0);
@@ -269,43 +406,66 @@ export function ListView({ initialList, initialItems, receipt, known, stores, kn
   const pastTrip = spent > 0 || receipt?.status === "confirmed";
   // a receipt that's been sent but not confirmed yet (a photo is involved, so shopping happened)
   const receiptWaiting = !!receipt && receipt.status !== "confirmed" && (receipt.status !== "uploaded" || !!receipt.storage_path);
+  // a finished trip's unticked items weren't bought: offered for a list for next time. Not while a
+  // receipt is waiting: it may still tick some of them, and confirming it asks the same question.
+  const unbought = mode === "done" && !receiptWaiting ? items.filter((i) => !i.checked) : [];
 
   function fail(msg: string, rollback: () => void) {
     rollback();
     toast.error(msg);
   }
 
-  async function addItem(raw: string) {
+  /** A row for something that isn't on the list yet. */
+  function newItem(e: Pick<Entry, "name" | "quantity" | "unit"> & { note?: string | null }, position: number): ListItem {
+    const key = itemKey(e.name); // "Apple" gets the category "Apples" had
+    const category_id = key in learned.current ? learned.current[key]
+      : knownCategories[key] && catById.has(knownCategories[key]) ? knownCategories[key]
+      : guessCategoryFor(e.name, categories)?.id ?? null;
+    return {
+      id: uuid(), list_id: list.id, household_id: list.household_id,
+      name: e.name, quantity: e.quantity, unit: e.unit, note: e.note ?? null, category_id,
+      checked: false, checked_by: null, checked_at: null, unit_price: null, line_total: null,
+      position, created_at: new Date().toISOString(),
+    };
+  }
+  const lastPosition = () => Math.max(0, ...items.map((i) => i.position));
+
+  function addItem(raw: string) {
     if (!raw.trim()) return;
     const parsed = parseEntry(raw);
     // already on the list ("Tomato" vs "Tomatoes" count as the same): never a second row
     const existing = items.find((i) => itemKey(i.name) === itemKey(parsed.name));
-    if (existing) return addToExisting(existing, parsed, hasAmount(raw));
-    const key = itemKey(parsed.name); // "Apple" gets the category "Apples" had
-    const category_id = key in learned.current ? learned.current[key]
-      : knownCategories[key] && catById.has(knownCategories[key]) ? knownCategories[key]
-      : guessCategoryFor(parsed.name, categories)?.id ?? null;
-    const temp: ListItem = {
-      id: uuid(), list_id: list.id, household_id: list.household_id,
-      name: parsed.name, quantity: parsed.quantity, unit: parsed.unit, note: null, category_id,
-      checked: false, checked_by: null, checked_at: null, unit_price: null, line_total: null,
-      position: Math.max(0, ...items.map((i) => i.position)) + 1, created_at: new Date().toISOString(),
-    };
-    setItems((cur) => [...cur, temp]);
+    if (existing) return addToExisting(existing, parsed);
     setEntry("");
     inputRef.current?.focus();
-    const { id, list_id, household_id, name, quantity, unit, position } = temp;
-    const { error } = await supabase.from("list_items")
-      .insert({ id, list_id, household_id, name, quantity, unit, position, category_id });
-    if (error) fail(`Couldn't add "${name}"`, () => setItems((cur) => cur.filter((i) => i.id !== temp.id)));
-    else report("added", name);
+    addRows([newItem(parsed, lastPosition() + 1)]);
+  }
+
+  /** The items picked in "Paste a list". Ones on the list already keep their row (see foldInto). */
+  function addPasted(picked: PastedItem[]) {
+    setPasting(null);
+    const fresh: ListItem[] = [];
+    let changed = 0;
+    for (const p of picked) {
+      const same = items.find((i) => itemKey(i.name) === itemKey(p.name));
+      if (!same) { fresh.push(newItem(p, lastPosition() + fresh.length + 1)); continue; }
+      const patch = foldInto(same, p);
+      if (Object.keys(patch).length) { patchItem(same, patch); changed++; }
+    }
+    addRows(fresh);
+    const done = [
+      fresh.length && `${fresh.length} item${fresh.length === 1 ? "" : "s"} added`,
+      changed && `${changed} updated`,
+    ].filter(Boolean).join(", ");
+    if (done) toast.success(done);
   }
 
   /**
    * The item typed is already on the list. With an amount ("2 tomatoes") it's added to what's
    * there; without one it was most likely forgotten, so nothing changes unless "Add 1 more".
    */
-  function addToExisting(existing: ListItem, parsed: ReturnType<typeof parseEntry>, amountTyped: boolean) {
+  function addToExisting(existing: ListItem, parsed: Entry) {
+    const amountTyped = parsed.amount;
     setEntry("");
     inputRef.current?.focus();
     const unit = existing.unit ?? null;
@@ -326,21 +486,25 @@ export function ListView({ initialList, initialItems, receipt, known, stores, kn
 
   async function patchItem(item: ListItem, patch: Partial<ListItem>) {
     setItems((cur) => cur.map((i) => (i.id === item.id ? { ...i, ...patch } : i)));
+    if (patchAdd(item.id, patch)) return;
     const { error } = await supabase.from("list_items").update(patch).eq("id", item.id);
     if (error) fail("Couldn't save — check your connection", () =>
       setItems((cur) => cur.map((i) => (i.id === item.id ? item : i))));
-    else if ("name" in patch || "quantity" in patch) report("edited", patch.name ?? item.name);
+    else if ("name" in patch || "quantity" in patch || "note" in patch) report("edited", patch.name ?? item.name);
   }
 
-  function renameItem(item: ListItem, raw: string) {
-    const name = raw.trim().slice(0, 120);
-    if (!name || name === item.name) return;
-    const other = items.find((i) => i.id !== item.id && itemKey(i.name) === itemKey(name));
-    if (other) {
-      toast(`${other.name} is already on the list`, { id: "dup", description: "Change its amount instead of adding it twice." });
-      return;
+  /** Name and note, edited together by tapping the item */
+  function editItem(item: ListItem, rawName: string, rawNote: string) {
+    const patch: Partial<ListItem> = {};
+    const note = rawNote.trim().slice(0, NOTE_MAX) || null;
+    if (note !== (item.note || null)) patch.note = note;
+    const name = rawName.trim().slice(0, 120);
+    if (name && name !== item.name) {
+      const other = items.find((i) => i.id !== item.id && itemKey(i.name) === itemKey(name));
+      if (other) toast(`${other.name} is already on the list`, { id: "dup", description: "Change its amount instead of adding it twice." });
+      else patch.name = name;
     }
-    patchItem(item, { name });
+    if (Object.keys(patch).length) patchItem(item, patch);
   }
 
   function setCategory(item: ListItem, category_id: string | null) {
@@ -357,6 +521,7 @@ export function ListView({ initialList, initialItems, receipt, known, stores, kn
       checked_at: checked ? new Date().toISOString() : null,
     };
     setItems((cur) => cur.map((i) => (i.id === item.id ? { ...i, ...tick } : i)));
+    if (patchAdd(item.id, tick)) return; // not sent yet: goes ticked
     // saved on the phone first, so it survives losing signal (or the app being closed)
     setPending({ ...pendingRef.current, [item.id]: tick });
     const res = await supabase.from("list_items").update(tick).eq("id", item.id);
@@ -407,7 +572,8 @@ export function ListView({ initialList, initialItems, receipt, known, stores, kn
 
     const prev = items;
     setItems((cur) => cur.map((i) => next.find((n) => n.id === i.id) ?? i));
-    const results = await Promise.all(changed.map((i) =>
+    const saved = changed.filter((i) => !patchAdd(i.id, { position: i.position, category_id: i.category_id }));
+    const results = await Promise.all(saved.map((i) =>
       supabase.from("list_items")
         .update(i.id === moved.id ? { position: i.position, category_id } : { position: i.position })
         .eq("id", i.id)));
@@ -416,21 +582,14 @@ export function ListView({ initialList, initialItems, receipt, known, stores, kn
 
   async function removeItem(item: ListItem) {
     setItems((cur) => cur.filter((i) => i.id !== item.id));
-    const { error } = await supabase.from("list_items").delete().eq("id", item.id);
-    if (error) return fail("Couldn't delete", () => setItems((cur) => [...cur, item]));
-    report("removed", item.name);
+    if (addsRef.current[item.id]) dropAdd(item.id); // never sent (or on its way: see sendBatch)
+    else {
+      const { error } = await supabase.from("list_items").delete().eq("id", item.id);
+      if (error) return fail("Couldn't delete", () => setItems((cur) => [...cur, item]));
+      report("removed", item.name);
+    }
     // a swipe is easy to do by accident, so offer a quick way back
-    toast(`Removed "${item.name}"`, { action: { label: "Undo", onClick: () => restoreItem(item) } });
-  }
-
-  async function restoreItem(item: ListItem) {
-    setItems((cur) => (cur.some((i) => i.id === item.id) ? cur : [...cur, item]));
-    const { id, list_id, household_id, name, quantity, unit, note, category_id, position,
-      checked, checked_by, checked_at, unit_price, line_total } = item;
-    const { error } = await supabase.from("list_items").insert({ id, list_id, household_id, name, quantity, unit,
-      note, category_id, position, checked, checked_by, checked_at, unit_price, line_total });
-    if (error) fail(`Couldn't restore "${name}"`, () => setItems((cur) => cur.filter((i) => i.id !== id)));
-    else report("added", name);
+    toast(`Removed "${item.name}"`, { action: { label: "Undo", onClick: () => addRows([item]) } });
   }
 
   async function setStatus(status: List["status"]) {
@@ -471,7 +630,7 @@ export function ListView({ initialList, initialItems, receipt, known, stores, kn
     if (checkedCount === 0) return;
     pingOcr(); // after a long shop it has likely gone back to sleep: start waking it now
     if (!(await flush())) {
-      toast.error("No signal yet. Your ticks are saved on this phone — finish once you're back online.");
+      toast.error("No signal yet. Your changes are saved on this phone — finish once you're back online.");
       return;
     }
     await setStatus("done");
@@ -499,6 +658,9 @@ export function ListView({ initialList, initialItems, receipt, known, stores, kn
           </DropdownMenuTrigger>
           <DropdownMenuContent align="end" className="w-48">
             <DropdownMenuItem onSelect={() => setRenaming(true)}><Pencil /> Rename list</DropdownMenuItem>
+            {mode !== "done" && (
+              <DropdownMenuItem onSelect={() => setPasting("")}><ClipboardPaste /> Paste a list</DropdownMenuItem>
+            )}
             {mode !== "done" && (
               <DropdownMenuItem onSelect={() => { setStoreDraft(list.store_name ?? ""); setChoosingStore(true); }}>
                 <Store /> {list.store_name ? "Change store" : "Choose store"}
@@ -559,34 +721,44 @@ export function ListView({ initialList, initialItems, receipt, known, stores, kn
         <ConfirmDialog open={confirmDelete} onOpenChange={setConfirmDelete}
           title="Delete this list?" description="Its items, ticks, receipt and the prices from it are removed for everyone in the household."
           onConfirm={() => startTransition(() => deleteList(list.id))} />
+        {pasting !== null && (
+          <PasteDialog initialText={pasting} known={known} items={items} onAdd={addPasted} onClose={() => setPasting(null)} />
+        )}
       </header>
 
       {mode === "shopping" && items.length > 0 && (
         <Progress value={(checkedCount / items.length) * 100} className="mb-4" aria-label="Shopping progress" />
       )}
 
-      {(pendingCount > 0 || !online) && (
+      {(!online || (waiting > 0 && slow)) && (
         <div role="status" className="bg-muted text-muted-foreground mb-4 flex items-start gap-2.5 rounded-xl px-3 py-2.5 text-sm">
           <CloudOff className="mt-0.5 size-4 shrink-0" />
           <p>
             {!online ? <span className="text-foreground font-medium">No signal. </span> : null}
-            {pendingCount > 0
+            {waiting > 0
               ? online
-                ? `Syncing ${pendingCount} tick${pendingCount === 1 ? "" : "s"}…`
-                : `${pendingCount} tick${pendingCount === 1 ? " is" : "s are"} saved on this phone and will sync when you're back online.`
-              : "You can keep ticking — it will sync when you're back online."}
+                ? `Syncing ${changesText(addCount, pendingCount)}…`
+                : `${changesText(addCount, pendingCount)} ${waiting === 1 ? "is" : "are"} saved on this phone and will sync when you're back online.`
+              : "You can keep ticking and adding items. They'll sync when you're back online."}
           </p>
         </div>
       )}
 
       {mode !== "done" && (
-        <AddItemField value={entry} onChange={setEntry} onAdd={addItem} inputRef={inputRef}
+        <AddItemField value={entry} onChange={setEntry} onAdd={addItem} onPasteList={setPasting} inputRef={inputRef}
           placeholder={mode === "shopping" ? "Forgot something?" : "Add item, e.g. 2 milk"}
           known={known} onListKeys={onListKeys} />
       )}
+      {/* before paying only: a finished trip has its real total */}
+      {mode !== "done" && !pastTrip && !receiptWaiting && <ListEstimate estimate={estimate} budget={budgetLeft} />}
 
       {items.length === 0 ? (
-        <p className="text-muted-foreground py-10 text-center text-sm">Nothing on this list yet.</p>
+        <div className="py-10 text-center">
+          <p className="text-muted-foreground text-sm">Nothing on this list yet.</p>
+          {mode !== "done" && (
+            <Button variant="outline" className="mt-4" onClick={() => setPasting("")}><ClipboardPaste /> Paste a list</Button>
+          )}
+        </div>
       ) : (
         <DndContext id={dndId} sensors={sensors} collisionDetection={closestCenter} onDragEnd={onDragEnd}
           modifiers={[restrictToVerticalAxis]}>
@@ -607,11 +779,14 @@ export function ListView({ initialList, initialItems, receipt, known, stores, kn
                     onQty={(q) => patchItem(item, { quantity: q })}
                     onCategory={(c) => setCategory(item, c)}
                     onRemove={() => removeItem(item)}
-                    onRename={(name) => renameItem(item, name)} />
+                    onEdit={(name, note) => editItem(item, name, note)} />
                 ))}
               </ul>
             </section>
           ))}
+          {mode === "planning" && !items.some((i) => i.note) && (
+            <p className="text-muted-foreground text-center text-xs">Tap an item to rename it or add a note.</p>
+          )}
         </div>
         </SortableContext>
         </DndContext>
@@ -621,6 +796,23 @@ export function ListView({ initialList, initialItems, receipt, known, stores, kn
         <div className="mt-3 flex justify-between px-1 font-semibold">
           <span>Total</span><span className="tabular-nums">{money(spent)}</span>
         </div>
+      )}
+
+      {unbought.length > 0 && (
+        <div className="bg-muted/50 mt-4 flex items-center justify-between gap-3 rounded-xl border py-2.5 pr-2.5 pl-4">
+          <p className="text-sm">
+            <span className="font-medium">{unbought.length} item{unbought.length === 1 ? "" : "s"}</span>
+            <span className="text-muted-foreground"> {unbought.length === 1 ? "wasn't" : "weren't"} bought</span>
+          </p>
+          <Button variant="outline" size="sm" className="bg-background shrink-0" onClick={() => setMovingUnbought(true)}>
+            Move to a list
+          </Button>
+        </div>
+      )}
+      {movingUnbought && unbought.length > 0 && (
+        <UnboughtDialog householdId={list.household_id} listId={list.id} items={unbought} closeLabel="Cancel"
+          onClose={() => setMovingUnbought(false)}
+          onMoved={(id) => router.push(`/lists/${id}`)} />
       )}
 
       <div className="sticky bottom-[calc(var(--nav-total)+0.5rem)] mt-6 pb-2">
@@ -661,17 +853,17 @@ export function ListView({ initialList, initialItems, receipt, known, stores, kn
   );
 }
 
-function ItemRow({ item, mode, categories, size, who, onToggle, onQty, onCategory, onRemove, onRename }: {
+function ItemRow({ item, mode, categories, size, who, onToggle, onQty, onCategory, onRemove, onEdit }: {
   item: ListItem; mode: List["status"]; categories: Category[]; size: ListSize; who?: string;
   onToggle: () => void; onQty: (q: number) => void; onCategory: (c: string | null) => void; onRemove: () => void;
-  onRename: (name: string) => void;
+  onEdit: (name: string, note: string) => void;
 }) {
   const q = Number(item.quantity);
   const label = `${fmtQty(q)}${item.unit ? ` ${item.unit}` : ""}`;
 
   if (mode === "planning") {
     return <PlanningRow item={item} label={label} q={q} categories={categories} size={size}
-      onQty={onQty} onCategory={onCategory} onRemove={onRemove} onRename={onRename} />;
+      onQty={onQty} onCategory={onCategory} onRemove={onRemove} onEdit={onEdit} />;
   }
 
   const id = `item-${item.id}`;
@@ -684,6 +876,7 @@ function ItemRow({ item, mode, categories, size, who, onToggle, onQty, onCategor
           className={cn(st.check, "disabled:cursor-default disabled:opacity-100")} />
         <span className="min-w-0 flex-1">
           <span className={cn("block truncate", st.text, item.checked && mode === "shopping" && "text-muted-foreground line-through")}>{item.name}</span>
+          {item.note && <span className={cn("text-muted-foreground block break-words", st.note)}>{item.note}</span>}
           {who && <span className="text-muted-foreground block text-xs">by {who}</span>}
         </span>
         {q !== 1 || item.unit ? <Badge variant="secondary" className="tabular-nums">×{label}</Badge> : null}
@@ -696,17 +889,23 @@ function ItemRow({ item, mode, categories, size, who, onToggle, onQty, onCategor
 /** Planning row: press-and-hold (or mouse-drag) the name to reorder / move to another category. */
 const REVEAL = 88; // px the row slides open to show the Delete button
 
-function PlanningRow({ item, label, q, categories, size, onQty, onCategory, onRemove, onRename }: {
+function PlanningRow({ item, label, q, categories, size, onQty, onCategory, onRemove, onEdit }: {
   item: ListItem; label: string; q: number; categories: Category[]; size: ListSize;
   onQty: (q: number) => void; onCategory: (c: string | null) => void; onRemove: () => void;
-  onRename: (name: string) => void;
+  onEdit: (name: string, note: string) => void;
 }) {
   const { attributes, listeners, setNodeRef, setActivatorNodeRef, transform, transition, isDragging } =
     useSortable({ id: item.id });
   const st = LIST_SIZE_STYLES[size];
 
-  // tap the name to rename it; press-and-hold (touch) or drag (mouse) still reorders
+  // tap the item to change its name or note; press-and-hold (touch) or drag (mouse) still reorders
   const [editing, setEditing] = useState(false);
+  const nameRef = useRef<HTMLInputElement>(null);
+  const noteRef = useRef<HTMLInputElement>(null);
+  function onEditKey(e: React.KeyboardEvent<HTMLInputElement>) {
+    if (e.key === "Escape") { nameRef.current!.value = item.name; noteRef.current!.value = item.note ?? ""; }
+    if (e.key === "Escape" || e.key === "Enter") e.currentTarget.blur();
+  }
   // a drag ends with a click on the name — don't treat that as "rename"
   const dragged = useRef(false);
   useEffect(() => {
@@ -782,22 +981,27 @@ function PlanningRow({ item, label, q, categories, size, onQty, onCategory, onRe
         className={cn("relative flex touch-pan-y items-center gap-1 bg-card pr-2 pl-1", st.planRow)}>
         <CategoryPicker item={item} categories={categories} onChange={onCategory} className={st.icon} />
         {editing ? (
-          <Input autoFocus defaultValue={item.name} maxLength={120} aria-label="Item name" enterKeyHint="done"
-            className={cn("h-8 min-w-0 flex-1 px-2", st.text)}
-            onFocus={(e) => e.currentTarget.select()}
-            onBlur={(e) => { onRename(e.target.value); setEditing(false); }}
-            onKeyDown={(e) => {
-              if (e.key === "Enter") e.currentTarget.blur();
-              if (e.key === "Escape") { e.currentTarget.value = item.name; e.currentTarget.blur(); }
-            }} />
+          // saved on leaving both fields, not when moving from one to the other
+          <div className="min-w-0 flex-1 space-y-1.5 py-0.5" onBlur={(e) => {
+            if (e.currentTarget.contains(e.relatedTarget)) return;
+            onEdit(nameRef.current!.value, noteRef.current!.value);
+            setEditing(false);
+          }}>
+            <Input ref={nameRef} autoFocus defaultValue={item.name} maxLength={120} aria-label="Item name" enterKeyHint="done"
+              className={cn("h-9 px-2", st.text)} onFocus={(e) => e.currentTarget.select()} onKeyDown={onEditKey} />
+            <Input ref={noteRef} defaultValue={item.note ?? ""} maxLength={NOTE_MAX} aria-label="Note" enterKeyHint="done"
+              placeholder="Note, e.g. the blue packet" autoComplete="off" className="h-9 px-2" onKeyDown={onEditKey} />
+          </div>
         ) : (
           <span ref={setActivatorNodeRef} {...attributes} {...listeners} onClick={onNameClick}
-            aria-label={`${item.name}. Tap to rename, press and hold to move`}
-            className={cn("min-w-0 flex-1 cursor-grab truncate select-none [-webkit-touch-callout:none] active:cursor-grabbing", st.text)}>
-            {item.name}
+            aria-label={`${item.name}${item.note ? `, ${item.note}` : ""}. Tap to rename or add a note, press and hold to move`}
+            className={cn("min-w-0 flex-1 cursor-grab select-none [-webkit-touch-callout:none] active:cursor-grabbing", st.text)}>
+            <span className="block truncate">{item.name}</span>
+            {item.note && <span className={cn("text-muted-foreground line-clamp-2 break-words", st.note)}>{item.note}</span>}
           </span>
         )}
-        <div className="flex items-center rounded-lg border">
+        {/* out of the way while typing, so the name and note have room */}
+        <div className={cn("flex items-center rounded-lg border", editing && "hidden")}>
           <Button variant="ghost" size="icon-sm" className={st.step} aria-label="Decrease" disabled={q <= 1}
             onClick={() => q > 1 && onQty(q - 1)}><Minus /></Button>
           <span className={cn("px-1 text-center tabular-nums", st.qty)}>{label}</span>

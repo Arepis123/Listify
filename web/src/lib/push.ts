@@ -3,7 +3,10 @@ import webpush from "web-push";
 import type { SupabaseClient } from "@supabase/supabase-js";
 import type { PushMessage } from "@/lib/push-message";
 
-export { listMessage, receiptMessage } from "@/lib/push-message";
+export { budgetMessage, exportMessage, listMessage, receiptMessage } from "@/lib/push-message";
+
+/** the push_subscriptions column that says whether a device wants this kind */
+const KIND_COLUMN = { receipts: "notify_receipts", lists: "notify_lists", budget: "notify_budget" } as const;
 
 function configured(): boolean {
   const pub = process.env.NEXT_PUBLIC_VAPID_PUBLIC_KEY;
@@ -27,7 +30,7 @@ function configured(): boolean {
 export async function notifyHousehold(admin: SupabaseClient, householdId: string, msg: PushMessage,
   { kind, exceptUserId }: {
     /** only devices that chose this kind of notification */
-    kind: "receipts" | "lists";
+    kind: keyof typeof KIND_COLUMN;
     /** whoever made the change: no point telling them */
     exceptUserId?: string | null;
   }): Promise<number> {
@@ -37,20 +40,39 @@ export async function notifyHousehold(admin: SupabaseClient, householdId: string
     const userIds = (members ?? []).map((m) => m.user_id as string).filter((id) => id !== exceptUserId);
     if (!userIds.length) return 0;
     const { data: subs } = await admin.from("push_subscriptions").select("endpoint, p256dh, auth")
-      .in("user_id", userIds).eq(kind === "receipts" ? "notify_receipts" : "notify_lists", true);
-
-    const payload = JSON.stringify(msg);
-    const results = await Promise.allSettled((subs ?? []).map((s) =>
-      webpush.sendNotification({ endpoint: s.endpoint, keys: { p256dh: s.p256dh, auth: s.auth } }, payload,
-        { TTL: 60 * 60 * 24, urgency: "high", topic: msg.tag.replace(/[^A-Za-z0-9]/g, "").slice(-32) /* ≤32 chars: the receipt / list id */, timeout: 10_000 })));
-
-    const gone = results.flatMap((r, i) =>
-      r.status === "rejected" && [404, 410].includes((r.reason as { statusCode?: number })?.statusCode ?? 0)
-        ? [subs![i].endpoint] : []);
-    if (gone.length) await admin.from("push_subscriptions").delete().in("endpoint", gone);
-    return results.filter((r) => r.status === "fulfilled").length;
+      .in("user_id", userIds).eq(KIND_COLUMN[kind], true);
+    return await send(admin, subs ?? [], msg);
   } catch (e) {
     console.error("push: could not notify", e);
     return 0;
   }
+}
+
+/**
+ * Notify every device of one person about something they asked for (so whichever kinds they chose:
+ * a device with all of them off isn't subscribed). Never throws.
+ */
+export async function notifyUser(admin: SupabaseClient, userId: string, msg: PushMessage): Promise<number> {
+  try {
+    if (!configured()) return 0;
+    const { data: subs } = await admin.from("push_subscriptions").select("endpoint, p256dh, auth").eq("user_id", userId);
+    return await send(admin, subs ?? [], msg);
+  } catch (e) {
+    console.error("push: could not notify", e);
+    return 0;
+  }
+}
+
+/** Send to these devices; ones the push service no longer knows are forgotten. Returns how many got it. */
+async function send(admin: SupabaseClient, subs: { endpoint: string; p256dh: string; auth: string }[], msg: PushMessage): Promise<number> {
+  const payload = JSON.stringify(msg);
+  const results = await Promise.allSettled(subs.map((s) =>
+    webpush.sendNotification({ endpoint: s.endpoint, keys: { p256dh: s.p256dh, auth: s.auth } }, payload,
+      { TTL: 60 * 60 * 24, urgency: "high", topic: msg.tag.replace(/[^A-Za-z0-9]/g, "").slice(-32) /* ≤32 chars: the receipt / list id */, timeout: 10_000 })));
+
+  const gone = results.flatMap((r, i) =>
+    r.status === "rejected" && [404, 410].includes((r.reason as { statusCode?: number })?.statusCode ?? 0)
+      ? [subs[i].endpoint] : []);
+  if (gone.length) await admin.from("push_subscriptions").delete().in("endpoint", gone);
+  return results.filter((r) => r.status === "fulfilled").length;
 }

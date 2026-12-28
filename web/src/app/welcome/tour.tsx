@@ -80,7 +80,7 @@ function ShopStep() {
         ))}
       </ul>
       <p className="text-muted-foreground mt-3 flex items-center gap-1.5 text-xs">
-        <CloudOff className="size-3.5" /> No signal? Ticks are kept and sync later.
+        <CloudOff className="size-3.5" /> No signal? Ticks and new items sync later.
       </p>
     </Screen>
   );

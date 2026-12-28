@@ -51,6 +51,11 @@ export async function POST(req: Request, ctx: RouteContext<"/api/receipts/[id]/s
       signal: AbortSignal.timeout(55_000),
       cache: "no-store",
     });
+    // Render refusing to wake a sleeping service (too many wake-ups): not the photo's fault
+    if (res.status === 429) {
+      await notQueued();
+      return NextResponse.json({ error: "The receipt reader is still waking up. Try again in a minute.", waking: true }, { status: 503 });
+    }
     if (!res.ok) {
       const r = await markFailed(supabase, id, `OCR service error (${res.status}): ${(await res.text()).slice(0, 200)}`);
       return NextResponse.json(r, { status: 502 });

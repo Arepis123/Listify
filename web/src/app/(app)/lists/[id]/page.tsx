@@ -8,12 +8,16 @@ import { itemKey } from "@/lib/item-names";
 import { loadKnownNames, loadKnownStores } from "@/lib/known-names";
 import { storeKey } from "@/lib/store-names";
 import { orderForStore } from "@/lib/store-layouts";
+import { priceBook } from "@/lib/estimate";
+import { loadBudgetLeft, loadPastItems } from "@/lib/spending-data";
 
 export default async function ListPage(props: PageProps<"/lists/[id]">) {
   const { id } = await props.params;
   const { supabase, household, userId } = await requireHousehold();
   const knownNames = loadKnownNames(supabase, household.id); // loads alongside the queries below
   const knownStores = loadKnownStores(supabase, household.id);
+  const pastItems = loadPastItems(supabase, household.id);
+  const budgetLeft = loadBudgetLeft(supabase, household.id);
 
   const [{ data: list }, { data: items }, { data: receipts }, { data: history }, { data: members }, { data: categories }] =
     await Promise.all([
@@ -61,6 +65,9 @@ export default async function ListPage(props: PageProps<"/lists/[id]">) {
       categories={orderedCategories}
       userId={userId}
       listSize={parseListSize((await cookies()).get(LIST_SIZE_COOKIE)?.value)}
+      prices={priceBook(await pastItems, list.store_name)}
+      // a list of another household (opened from a notification) isn't paid from this one's budget
+      budgetLeft={list.household_id === household.id ? await budgetLeft : null}
       memberNames={Object.fromEntries((members ?? []).map((m) => [m.user_id, m.display_name]))}
     />
   );

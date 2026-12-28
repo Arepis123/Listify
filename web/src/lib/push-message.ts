@@ -1,6 +1,8 @@
 // Text of the "receipt ready" notification. Kept apart from the sending (push.ts, server-only)
 // so it can be tested on its own.
-import { money } from "@/lib/format";
+import { money, moneyShort } from "@/lib/format";
+import { periodLabel } from "@/lib/export-period";
+import { monthLabel } from "@/lib/spending";
 import type { Receipt } from "@/lib/types";
 
 /** What the service worker shows (public/sw.js, "push" event). */
@@ -70,3 +72,34 @@ export function listMessage(list: { id: string; title: string }, who: string, a:
   return { title: list.title, body, url: `/lists/${list.id}`, tag: `list-${list.id}` };
 }
 
+/** For whoever asked for a spreadsheet: it's ready, or couldn't be made. */
+export function exportMessage(job: { id: string; period: string }, household: string, ok: boolean): PushMessage {
+  const what = [household.trim(), periodLabel(job.period)].filter(Boolean).join(" · ");
+  return {
+    title: ok ? "Your spreadsheet is ready" : "Couldn't make your spreadsheet",
+    body: ok ? what : `${what}. Tap to try again.`,
+    url: "/settings/export", tag: `export-${job.id}`,
+  };
+}
+
+/**
+ * "Close to December's budget" / "Over December's budget". `push` names the household (someone can
+ * be in several); `own` is for the person who just added the spending, who is looking at it.
+ */
+export function budgetMessage(household: { id: string; name: string },
+  b: { month: string; spent: number; budget: number; daysLeft: string }): { push: PushMessage; own: string } {
+  const month = monthLabel(b.month, "full");
+  const left = Math.round((b.budget - b.spent) * 100) / 100;
+  const title = left < 0 ? `Over ${month}'s budget` : left === 0 ? `${month}'s budget is used up` : `Close to ${month}'s budget`;
+  const own = left < 0
+    ? `${money(b.spent)} spent, ${money(-left)} over ${moneyShort(b.budget)}.`
+    : left === 0 ? `${money(b.spent)} spent, ${b.daysLeft}.`
+    : `${money(left)} left of ${moneyShort(b.budget)}, ${b.daysLeft}.`;
+  return {
+    push: {
+      title, body: `${household.name.trim() ? `${household.name.trim()}: ` : ""}${own}`,
+      url: "/spending", tag: `budget-${household.id}`,
+    },
+    own,
+  };
+}

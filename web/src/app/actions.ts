@@ -9,9 +9,15 @@ import { pastTrips } from "@/lib/lists";
 import { listMessage, notifyHousehold } from "@/lib/push";
 import { createAdminClient } from "@/lib/supabase/admin";
 import type { Category, List, Receipt } from "@/lib/types";
+import { deleteHouseholdExports } from "@/lib/export-job";
 import { deleteHouseholdPhotos, deletePhotos, uploadTargets } from "@/lib/photos";
+import { foldInto } from "@/lib/entry";
 import { itemKey } from "@/lib/item-names";
 import { guessCategoryFor } from "@/lib/categories";
+import { alertLevel, parseAmount } from "@/lib/budget";
+import { checkBudget } from "@/lib/budget-alert";
+import { localDate, receiptDate } from "@/lib/spending";
+import { loadMonthSpent } from "@/lib/spending-data";
 
 export type FormState = { error?: string; ok?: string } | undefined;
 
@@ -100,6 +106,7 @@ export async function leaveHousehold(householdId: string): Promise<FormState> {
   if (count === 1) {
     // last one out: delete receipt photos while we still have access (rows go by cascade)
     await deleteHouseholdPhotos(supabase, householdId);
+    await deleteHouseholdExports(householdId);
   }
 
   const { error } = await supabase.rpc("leave_household", { p_household: householdId });
@@ -205,6 +212,85 @@ export async function duplicateList(listId: string): Promise<{ id: string } | { 
 }
 
 /**
+ * Items still unticked on a trip weren't bought: move the ones picked to a list for next time,
+ * either a new one (no toListId) or one still being planned or shopped. They keep their amounts,
+ * notes and categories, and leave the trip, which keeps only what was bought. An item already on
+ * that list gets no second row: the list keeps the larger amount (it may have been re-added by
+ * hand already, so adding the two up could double it), and takes the note if it had none. Returns the list for the page to open.
+ */
+export async function moveUnboughtItems(fromListId: string, itemIds: string[], toListId?: string):
+  Promise<{ id: string; title: string; moved: number; already: string[] } | { error: string }> {
+  const { supabase, household, userId } = await requireHousehold();
+  if (!itemIds.length) return { error: "No items picked" };
+  if (toListId === fromListId) return { error: "Pick another list" };
+  const { data: items } = await supabase.from("list_items")
+    .select("id, name, quantity, unit, note, category_id")
+    .eq("list_id", fromListId).eq("household_id", household.id).eq("checked", false)
+    .in("id", itemIds).order("position");
+  // ticked by someone else meanwhile, or already moved from another phone
+  if (!items?.length) return { error: "These items are no longer on the trip." };
+
+  let target: { id: string; title: string };
+  let onTarget: { id: string; name: string; quantity: number; unit: string | null; note: string | null; position: number }[] = [];
+  if (toListId) {
+    const [{ data: list }, { data: rows }] = await Promise.all([
+      supabase.from("lists").select("id, title, status").eq("id", toListId).eq("household_id", household.id).maybeSingle(),
+      supabase.from("list_items").select("id, name, quantity, unit, note, position").eq("list_id", toListId),
+    ]);
+    if (!list || list.status === "done") return { error: "That list has been finished or deleted." };
+    target = { id: list.id as string, title: list.title as string };
+    onTarget = rows ?? [];
+  } else {
+    const base = defaultListBase();
+    const { data: same } = await supabase.from("lists").select("title")
+      .eq("household_id", household.id).ilike("title", `${base}%`);
+    const title = uniqueListName(base, (same ?? []).map((l) => l.title as string));
+    const { data, error } = await supabase.from("lists")
+      .insert({ household_id: household.id, title }).select("id").single();
+    if (error) return { error: error.message };
+    target = { id: data.id as string, title };
+  }
+
+  const byKey = new Map(onTarget.map((r) => [itemKey(r.name), r]));
+  const fresh: typeof items = [];
+  const changed: { id: string; name: string; patch: ReturnType<typeof foldInto> }[] = [];
+  const already: string[] = [];
+  for (const i of items) {
+    const same = byKey.get(itemKey(i.name));
+    if (!same) { fresh.push(i); continue; }
+    already.push(same.name);
+    const patch = foldInto(same, i);
+    if (Object.keys(patch).length) changed.push({ id: same.id, name: same.name, patch });
+  }
+  const nextPos = Math.max(0, ...onTarget.map((r) => r.position)) + (onTarget.length ? 1 : 0);
+  if (fresh.length) {
+    const { error } = await supabase.from("list_items").insert(
+      fresh.map((i, n) => ({
+        list_id: target.id, name: i.name, quantity: i.quantity, unit: i.unit, note: i.note,
+        category_id: i.category_id, position: nextPos + n,
+      })),
+    );
+    if (error) {
+      if (!toListId) await supabase.from("lists").delete().eq("id", target.id);
+      return { error: error.message };
+    }
+  }
+  await Promise.all(changed.map((c) => supabase.from("list_items").update(c.patch).eq("id", c.id)));
+  // they're on the other list now. If this fails they stay on the trip as well: nothing is lost
+  await supabase.from("list_items").delete().in("id", items.map((i) => i.id));
+  revalidatePath("/");
+
+  // tell the rest of the household (best effort)
+  const { data: me } = await supabase.from("household_members").select("display_name")
+    .eq("household_id", household.id).eq("user_id", userId).maybeSingle();
+  const msg = listMessage(target, (me?.display_name as string | undefined) ?? "", {
+    created: !toListId, added: fresh.map((i) => i.name as string), edited: changed.map((c) => c.name), removed: [],
+  });
+  if (msg) await notifyHousehold(createAdminClient(), household.id, msg, { kind: "lists", exceptUserId: userId });
+  return { id: target.id, title: target.title, moved: items.length, already };
+}
+
+/**
  * "Scan a receipt" without a list (an unplanned trip): the trip is created when its photo is
  * picked, named like any unnamed list. Confirming the receipt fills it with what was bought and
  * moves it to Past trips.
@@ -254,6 +340,69 @@ export async function categoriseReceiptItems(receiptId: string, lineIds: string[
   }
   await Promise.all([...byCategory].map(([category_id, itemIds]) =>
     supabase.from("list_items").update({ category_id }).in("id", itemIds)));
+}
+
+// ---------- budget ----------
+
+/**
+ * Spending → Monthly budget: the amount from this month on (null: no budget from this month on).
+ * Earlier months keep the budget they had. Any member can change it.
+ */
+export async function setBudget(amount: string | null): Promise<{ ok: true } | { error: string }> {
+  const { supabase, household, userId } = await requireHousehold();
+  const value = amount === null ? null : parseAmount(amount);
+  if (amount !== null && value === null) return { error: "Enter an amount, for example 800." };
+  const month = localDate(new Date().toISOString()).slice(0, 7);
+  const { error } = await supabase.from("budgets").upsert({
+    household_id: household.id, month: `${month}-01`, amount: value,
+    updated_by: userId, updated_at: new Date().toISOString(),
+  });
+  if (error) return { error: error.message };
+  // raised: a level that's no longer reached can be notified again when it is
+  const level = value === null ? null : alertLevel(await loadMonthSpent(supabase, household.id, month), value);
+  await createAdminClient().from("budget_alerts").delete()
+    .eq("household_id", household.id).eq("month", `${month}-01`).gt("level", level ?? 0);
+  revalidatePath("/spending");
+  return { ok: true };
+}
+
+/**
+ * Spending → Add spending without a receipt (or change one, with its id). Returns what to tell the
+ * person when it takes the month to 80% or 100% of its budget.
+ */
+export async function saveExpense(e: { id?: string; amount: string; place: string; date: string; categoryId: string | null }):
+  Promise<{ ok: true; alert: { title: string; body: string } | null } | { error: string }> {
+  const { supabase, household, userId } = await requireHousehold();
+  const amount = parseAmount(e.amount);
+  const place = e.place.trim().replace(/\s+/g, " ").slice(0, 60);
+  if (amount === null) return { error: "Enter an amount, for example 35." };
+  if (!place) return { error: "Say where or what it was for." };
+  if (!/^\d{4}-\d{2}-\d{2}$/.test(e.date)) return { error: "Pick a date." };
+  if (e.date > localDate(new Date().toISOString())) return { error: "The date can't be in the future." };
+  const row = { amount, place, spent_on: e.date, category_id: e.categoryId };
+  const { data, error } = e.id
+    ? await supabase.from("expenses").update(row).eq("id", e.id).eq("household_id", household.id).select("id")
+    : await supabase.from("expenses").insert({ ...row, household_id: household.id }).select("id");
+  if (error) return { error: error.message };
+  if (!data.length) return { error: "It was already deleted." };
+  revalidatePath("/spending");
+  return { ok: true, alert: await checkBudget(supabase, household.id, e.date, userId).catch(() => null) };
+}
+
+export async function deleteExpense(id: string): Promise<{ ok: true } | { error: string }> {
+  const { supabase, household } = await requireHousehold();
+  const { error } = await supabase.from("expenses").delete().eq("id", id).eq("household_id", household.id);
+  if (error) return { error: error.message };
+  revalidatePath("/spending");
+  return { ok: true };
+}
+
+/** After confirming a receipt: see checkBudget. Returns what to tell the person confirming. */
+export async function checkReceiptBudget(receiptId: string): Promise<{ title: string; body: string } | null> {
+  const { userId } = await requireHousehold();
+  const { supabase, receipt } = await myReceipt(receiptId);
+  if (receipt?.status !== "confirmed") return null;
+  return checkBudget(supabase, receipt.household_id, receiptDate(receipt), userId);
 }
 
 // ---------- receipt photos (Cloudflare R2; older ones in Supabase Storage) ----------

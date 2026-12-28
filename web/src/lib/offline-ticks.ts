@@ -38,10 +38,14 @@ export function sameTick(a: Tick | undefined, b: Tick | undefined): boolean {
 }
 
 /**
- * True when a Supabase request failed because it never reached the server (no signal, captive
- * Wi-Fi, request timed out) rather than being refused. supabase-js reports those with status 0.
+ * True when a change should be kept and tried again: the request never reached the server (no
+ * signal, captive Wi-Fi, timed out; supabase-js reports those with status 0), the server was in
+ * trouble, or the sign-in had expired and couldn't be renewed yet. False when it was refused.
  */
 export function isNetworkFailure(result: { status: number; error: unknown }): boolean {
-  return !!result.error && (result.status === 0 || (typeof navigator !== "undefined" && !navigator.onLine));
+  if (!result.error) return false;
+  const { status } = result;
+  return status === 0 || status === 401 || status === 408 || status === 429 || status >= 500
+    || (typeof navigator !== "undefined" && !navigator.onLine);
 }
 

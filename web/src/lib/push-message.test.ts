@@ -1,6 +1,6 @@
 // Run: npx tsx src/lib/push-message.test.ts
 import assert from "node:assert/strict";
-import { listMessage, receiptMessage } from "./push-message";
+import { budgetMessage, exportMessage, listMessage, receiptMessage } from "./push-message";
 
 const r = { id: "0b5c1d2e-aaaa-bbbb-cccc-1234567890ab", list_id: "11111111-2222-3333-4444-555555555555", store_name: "Lotus's", total: 82.49 };
 
@@ -35,5 +35,24 @@ lm = listMessage(L, "Hafiz", { created: true, added: ["Eggs", "Bread"], edited: 
 assert.equal(lm.body, "Hafiz started a new list: Eggs and Bread");
 assert.equal(listMessage(L, "", { added: ["Eggs"], edited: [], removed: [] })!.body, "Someone added Eggs");
 assert.equal(listMessage(L, "Hafiz", { added: [], edited: [], removed: [] }), null); // nothing to say
+
+// budget: nearly used, used up, over; the push names the household, the in-app text doesn't
+const H = { id: "f9f767c8-3118-48fa-8267-38b0e950f07a", name: "Sri Cempaka" };
+const B = { month: "2026-12", budget: 800, daysLeft: "3 days to go" };
+const plain = (t: string) => t.replace(/\u00a0/g, " ");
+let bm = budgetMessage(H, { ...B, spent: 680 });
+assert.equal(bm.push.title, "Close to December's budget");
+assert.equal(plain(bm.own), "RM 120.00 left of RM 800, 3 days to go.");
+assert.equal(plain(bm.push.body), "Sri Cempaka: RM 120.00 left of RM 800, 3 days to go.");
+assert.equal(bm.push.url, "/spending");
+bm = budgetMessage(H, { ...B, spent: 845.5 });
+assert.equal(bm.push.title, "Over December's budget");
+assert.equal(plain(bm.own), "RM 845.50 spent, RM 45.50 over RM 800.");
+bm = budgetMessage(H, { ...B, spent: 800 });
+assert.equal(bm.push.title, "December's budget is used up");
+
+assert.deepEqual(exportMessage({ id: "e1", period: "2026-12" }, "Rumah", true),
+  { title: "Your spreadsheet is ready", body: "Rumah · December 2026", url: "/settings/export", tag: "export-e1" });
+assert.equal(exportMessage({ id: "e1", period: "all" }, "Rumah", false).body, "Rumah · Everything. Tap to try again.");
 
 console.log("push message tests passed");

@@ -24,16 +24,19 @@ function toValue(d: Date): string {
  * shadcn date picker (button + calendar in a popover). The value is a "YYYY-MM-DD" string, like a
  * native date input's, so it drops in where one was. Shown as "3 Dec 2026".
  */
-export function DatePicker({ id, value, onChange, disabled, placeholder = "Select date", className }: {
+export function DatePicker({ id, value, onChange, disabled, placeholder = "Select date", className, max }: {
   id?: string;
   value: string;
   onChange: (value: string) => void;
   disabled?: boolean;
   placeholder?: string;
   className?: string;
+  /** last day that can be picked, "YYYY-MM-DD" */
+  max?: string;
 }) {
   const [open, setOpen] = React.useState(false);
   const date = toDate(value);
+  const last = max ? toDate(max) : undefined;
   return (
     <Popover open={open} onOpenChange={setOpen}>
       <PopoverTrigger asChild>
@@ -43,12 +46,14 @@ export function DatePicker({ id, value, onChange, disabled, placeholder = "Selec
           <span className="truncate">{date ? `${date.getDate()} ${MONTHS[date.getMonth()]} ${date.getFullYear()}` : placeholder}</span>
         </Button>
       </PopoverTrigger>
-      <PopoverContent className="w-auto overflow-hidden p-0" align="start">
+      <PopoverContent className="w-auto overflow-hidden p-0" align="start" collisionPadding={12}>
         <Calendar
           mode="single"
           selected={date}
           defaultMonth={date}
           captionLayout="dropdown"
+          disabled={last && { after: last }}
+          endMonth={last}
           onSelect={(d) => {
             onChange(d ? toValue(d) : "");
             setOpen(false);

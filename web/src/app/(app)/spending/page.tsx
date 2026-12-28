@@ -1,50 +1,56 @@
 import Link from "next/link";
-import { ChartColumn, ChevronDown, ChevronLeft, ChevronRight, Receipt as ReceiptIcon } from "lucide-react";
+import { AlertTriangle, ChartColumn, ChevronDown, ChevronLeft, ChevronRight, HandCoins, Plus, Receipt as ReceiptIcon } from "lucide-react";
 import { requireHousehold } from "@/lib/household";
-import { money, shortDate } from "@/lib/format";
+import { money, moneyShort, shortDate } from "@/lib/format";
 import { UNCATEGORISED } from "@/lib/categories";
-import {
-  ADJUSTMENT, type Group, type SpendReceipt, addMonths, isMonth, localDate, monthLabel, monthlyTotals, summariseMonth,
-} from "@/lib/spending";
+import { ADJUSTMENT, type Group, addMonths, isMonth, localDate, monthLabel, monthlyTotals, summariseMonth } from "@/lib/spending";
+import { loadBudgets, loadSpending } from "@/lib/spending-data";
+import { budgetFor, budgetLeft, budgetState, daysLeftText, usualSpend } from "@/lib/budget";
 import { cn } from "@/lib/utils";
-import { buttonVariants } from "@/components/ui/button";
+import { Button, buttonVariants } from "@/components/ui/button";
 import { Collapsible, CollapsibleContent, CollapsibleTrigger } from "@/components/ui/collapsible";
 import { Empty, EmptyDescription, EmptyHeader, EmptyMedia, EmptyTitle } from "@/components/ui/empty";
+import { BudgetDialog } from "./budget-dialog";
+import { ExpenseDialog } from "./expense-dialog";
 
 const TREND_MONTHS = 6;
+/** height of the chart's plot (h-24) and of the selected month's amount above its bar */
+const PLOT_PX = 96;
+const LABEL_PX = 24;
 
 export default async function SpendingPage(props: PageProps<"/spending">) {
   const { m } = (await props.searchParams) as { m?: string };
-  const thisMonth = localDate(new Date().toISOString()).slice(0, 7);
+  const today = localDate(new Date().toISOString());
+  const thisMonth = today.slice(0, 7);
   const month = isMonth(m) && m <= thisMonth ? m : thisMonth;
   const from = addMonths(month, -(TREND_MONTHS - 1));
   const { supabase, household } = await requireHousehold();
 
-  const [{ data: rows }, { data: cats }] = await Promise.all([
-    supabase
-      .from("receipts")
-      .select(`id, list_id, total, store_name, purchased_at, confirmed_at, lists(title, store_name),
-        receipt_lines(item_name, raw_name, line_total, is_discount, excluded, list_items(category_id))`)
-      .eq("household_id", household.id)
-      .eq("status", "confirmed")
-      // purchase date, or (when OCR found none) the day it was confirmed, in Malaysian time
-      .or(`purchased_at.gte.${from}-01,and(purchased_at.is.null,confirmed_at.gte.${from}-01T00:00:00+08:00)`)
-      .limit(500),
-    supabase.from("categories").select("id, name").eq("household_id", household.id),
+  const [receipts, budgets, { data: cats }] = await Promise.all([
+    loadSpending(supabase, household.id, from),
+    loadBudgets(supabase, household.id),
+    supabase.from("categories").select("id, name").eq("household_id", household.id).order("position").order("created_at"),
   ]);
-  const receipts = (rows ?? []) as unknown as SpendReceipt[];
-  const categoryNames = new Map((cats ?? []).map((c) => [c.id as string, c.name as string]));
+  const categories = (cats ?? []) as { id: string; name: string }[];
+  const categoryNames = new Map(categories.map((c) => [c.id, c.name]));
 
   const totals = monthlyTotals(receipts);
   const summary = summariseMonth(receipts, month, categoryNames, UNCATEGORISED.name);
   const trend = Array.from({ length: TREND_MONTHS }, (_, i) => {
     const key = addMonths(from, i);
-    return { month: key, total: totals.get(key) ?? 0 };
+    return { month: key, total: totals.get(key) ?? 0, budget: budgetFor(budgets, key) };
   });
   const prev = totals.get(addMonths(month, -1)) ?? 0;
   const withData = trend.filter((t) => t.total > 0);
   const average = withData.length > 1 ? withData.reduce((s, t) => s + t.total, 0) / withData.length : null;
   const diff = summary.total - prev;
+  const manual = summary.receipts.filter((r) => r.manual).length;
+  const scanned = summary.receipts.length - manual;
+  const budget = budgetFor(budgets, month);
+  // only from this month on: a past month keeps the budget it had
+  const budgetDialog = month === thisMonth && (
+    <BudgetDialog budget={budget} usual={usualSpend(totals, thisMonth)} month={monthLabel(thisMonth)} />
+  );
 
   return (
     <main className="px-4 pt-6">
@@ -71,20 +77,27 @@ export default async function SpendingPage(props: PageProps<"/spending">) {
         <p className="text-muted-foreground text-sm">Spent in {monthLabel(month)}</p>
         <p className="mt-0.5 text-3xl font-semibold tracking-tight tabular-nums">{money(summary.total)}</p>
         <p className="text-muted-foreground mt-1 text-sm">
-          {summary.receipts.length} receipt{summary.receipts.length === 1 ? "" : "s"}
+          {scanned} receipt{scanned === 1 ? "" : "s"}{manual > 0 && ` + ${manual} without`}
           {prev > 0 && Math.abs(diff) >= 0.01 && (
             <> · {money(Math.abs(diff))} {diff > 0 ? "more" : "less"} than {monthLabel(addMonths(month, -1), "short")}</>
           )}
         </p>
+        {budget !== null
+          ? <BudgetMeter spent={summary.total} budget={budget} note={month === thisMonth ? daysLeftText(today) : null} action={budgetDialog} />
+          : budgetDialog}
         {withData.length > 0 && <TrendChart trend={trend} selected={month} average={average} />}
       </section>
+
+      <ExpenseDialog categories={categories} today={today} month={month}>
+        <Button variant="outline" className="mb-5 w-full"><Plus /> Add spending without a receipt</Button>
+      </ExpenseDialog>
 
       {summary.receipts.length === 0 ? (
         <Empty className="border border-dashed">
           <EmptyHeader>
             <EmptyMedia variant="icon"><ChartColumn /></EmptyMedia>
-            <EmptyTitle>No receipts in {monthLabel(month)}</EmptyTitle>
-            <EmptyDescription>Spending shows up here once you scan and confirm a receipt.</EmptyDescription>
+            <EmptyTitle>Nothing spent in {monthLabel(month)}</EmptyTitle>
+            <EmptyDescription>Spending shows up here once you confirm a receipt, or add an amount without one.</EmptyDescription>
           </EmptyHeader>
         </Empty>
       ) : (
@@ -92,17 +105,20 @@ export default async function SpendingPage(props: PageProps<"/spending">) {
           <Breakdown title="By category" groups={summary.categories} expandable />
           {summary.stores.length > 1 && <Breakdown title="By store" groups={summary.stores} />}
 
-          <section aria-label="Receipts">
-            <h2 className="text-muted-foreground mb-1.5 px-1 text-xs font-medium uppercase tracking-wider">Receipts</h2>
+          <section aria-label={manual ? "Receipts and other spending" : "Receipts"}>
+            <h2 className="text-muted-foreground mb-1.5 px-1 text-xs font-medium uppercase tracking-wider">
+              {manual ? "Receipts & other spending" : "Receipts"}
+            </h2>
             <ul className="bg-card divide-y overflow-hidden rounded-xl border">
               {summary.receipts.map((r) => {
                 const body = (
                   <>
-                    <ReceiptIcon className="text-muted-foreground size-4 shrink-0" />
+                    {r.manual ? <HandCoins className="text-muted-foreground size-4 shrink-0" />
+                      : <ReceiptIcon className="text-muted-foreground size-4 shrink-0" />}
                     <div className="min-w-0 flex-1">
                       <p className="truncate font-medium">{r.store}</p>
                       <p className="text-muted-foreground truncate text-sm">
-                        {shortDate(r.date)}{r.lists?.title ? ` · ${r.lists.title}` : ""}
+                        {shortDate(r.date)}{r.manual ? " · No receipt" : r.lists?.title ? ` · ${r.lists.title}` : ""}
                       </p>
                     </div>
                     <span className="font-medium tabular-nums">{money(r.amount)}</span>
@@ -110,7 +126,17 @@ export default async function SpendingPage(props: PageProps<"/spending">) {
                 );
                 return (
                   <li key={r.id}>
-                    {r.list_id ? (
+                    {r.manual ? (
+                      <ExpenseDialog categories={categories} today={today} month={month} expense={{
+                        id: r.id, amount: r.amount, place: r.store, spent_on: r.date,
+                        category_id: r.receipt_lines[0].list_items?.category_id ?? null,
+                      }}>
+                        <button type="button" className="active:bg-muted flex w-full items-center gap-3 px-4 py-3 text-left">
+                          {body}
+                          <ChevronRight className="text-muted-foreground -mr-1 size-4 shrink-0" />
+                        </button>
+                      </ExpenseDialog>
+                    ) : r.list_id ? (
                       <Link href={`/lists/${r.list_id}/receipt`} prefetch={false} className="active:bg-muted flex items-center gap-3 px-4 py-3">
                         {body}
                         <ChevronRight className="text-muted-foreground -mr-1 size-4 shrink-0" />
@@ -129,11 +155,52 @@ export default async function SpendingPage(props: PageProps<"/spending">) {
   );
 }
 
-/** Monthly totals as columns; each column links to its month. One series, so one colour. */
-function TrendChart({ trend, selected, average }: {
-  trend: { month: string; total: number }[]; selected: string; average: number | null;
+/** How the month is doing against its budget: a bar, and what's left (or how far over) in words. */
+function BudgetMeter({ spent, budget, note, action }: {
+  spent: number; budget: number;
+  /** "3 days to go"; null for a past month */
+  note: string | null;
+  action: React.ReactNode;
 }) {
-  const max = Math.max(...trend.map((t) => t.total), average ?? 0, 1);
+  const state = budgetState(spent, budget);
+  const left = budgetLeft(spent, budget);
+  const used = Math.round((spent / budget) * 100);
+  return (
+    <div className="mt-4">
+      <div role="meter" aria-label="Budget used" aria-valuemin={0} aria-valuemax={100} aria-valuenow={Math.min(used, 100)}
+        aria-valuetext={`${used}% used`}
+        className={cn("h-2 overflow-hidden rounded-full",
+          state === "over" ? "bg-destructive/20" : state === "near" ? "bg-amber-500/25" : "bg-primary/15")}>
+        <div className={cn("h-full rounded-full",
+          state === "over" ? "bg-destructive" : state === "near" ? "bg-amber-500" : "bg-primary")}
+          style={{ width: spent > 0 ? `${Math.min(100, Math.max(2, (spent / budget) * 100))}%` : 0 }} />
+      </div>
+      <div className="mt-2 flex items-center gap-2">
+        {state !== "ok" && (
+          <AlertTriangle aria-hidden className={cn("size-4 shrink-0",
+            state === "over" ? "text-destructive" : "text-amber-600 dark:text-amber-400")} />
+        )}
+        <p className="min-w-0 flex-1 text-sm">
+          <span className="font-semibold tabular-nums">{money(Math.abs(left))} {left < 0 ? "over" : "left"}</span>
+          <span className="text-muted-foreground"> {left < 0 ? "the" : "of"} {moneyShort(budget)}{left < 0 ? " budget" : ""}</span>
+          {note && <span className="text-muted-foreground block">{note}</span>}
+        </p>
+        {action}
+      </div>
+    </div>
+  );
+}
+
+/**
+ * Monthly totals as columns; each column links to its month. One series, so one colour, except
+ * that months over their budget are red (they also cross the dashed budget line, and say so in
+ * their label). The budget can differ per month, so each column draws its own piece of the line.
+ */
+function TrendChart({ trend, selected, average }: {
+  trend: { month: string; total: number; budget: number | null }[]; selected: string; average: number | null;
+}) {
+  const max = Math.max(...trend.map((t) => Math.max(t.total, t.budget ?? 0)), average ?? 0, 1);
+  const budgets = [...new Set(trend.map((t) => t.budget).filter((b) => b !== null))];
   return (
     <figure className="mt-4" aria-label="Spending per month">
       {/* top padding leaves room for the selected bar's label */}
@@ -141,7 +208,13 @@ function TrendChart({ trend, selected, average }: {
         <div className="relative flex h-24 items-end gap-2">
           {trend.map((t) => {
             const on = t.month === selected;
-            const label = `${monthLabel(t.month)}: ${money(t.total)}`;
+            // budget line just above the bar: an amount there would read as the budget. It's left
+            // out then (the page's headline has it)
+            const toBudget = t.budget === null ? 0 : ((t.budget - t.total) / max) * PLOT_PX;
+            const crowded = toBudget > 0 && toBudget < LABEL_PX;
+            const over = t.budget !== null && budgetState(t.total, t.budget) === "over";
+            const label = `${monthLabel(t.month)}: ${money(t.total)}${
+              t.budget === null ? "" : over ? `, over the ${moneyShort(t.budget)} budget` : ` of ${moneyShort(t.budget)}`}`;
             return (
               // the whole column is the tap target, not just the bar
               // prefetch off: six months of links would each cost a server call in the background
@@ -149,14 +222,21 @@ function TrendChart({ trend, selected, average }: {
                 className="group relative flex h-full flex-1 items-end justify-center">
                 <span
                   className={cn("relative w-full max-w-9 rounded-t-[4px] transition-colors",
-                    on ? "bg-primary" : "bg-primary/25 group-hover:bg-primary/40")}
+                    over ? (on ? "bg-destructive" : "bg-destructive/40 group-hover:bg-destructive/55")
+                      : on ? "bg-primary" : "bg-primary/25 group-hover:bg-primary/40")}
                   style={{ height: t.total > 0 ? `max(2px, ${(t.total / max) * 100}%)` : 0 }}>
-                  {on && t.total > 0 && (
-                    <span className="absolute bottom-full left-1/2 mb-1 -translate-x-1/2 whitespace-nowrap text-xs font-medium tabular-nums">
+                  {on && t.total > 0 && !crowded && (
+                    // its own background: it's wider than the bar and may reach the next month's line
+                    <span className="bg-card absolute bottom-full left-1/2 z-[1] mb-1 -translate-x-1/2 whitespace-nowrap rounded-sm px-1 text-xs font-medium tabular-nums">
                       {money(t.total)}
                     </span>
                   )}
                 </span>
+                {t.budget !== null && (
+                  // reaches half the gap to each side, so equal budgets join into one line
+                  <span aria-hidden className="border-muted-foreground pointer-events-none absolute -inset-x-1 border-t-[1.5px] border-dashed"
+                    style={{ bottom: `${(t.budget / max) * 100}%` }} />
+                )}
                 {/* hover / keyboard tooltip for the months without a label */}
                 {!on && (
                   <span role="tooltip" className="bg-popover text-popover-foreground pointer-events-none absolute top-0 left-1/2 z-10 hidden -translate-x-1/2 -translate-y-full whitespace-nowrap rounded-md border px-2 py-1 text-xs shadow-sm group-hover:block group-focus-visible:block">
@@ -166,7 +246,8 @@ function TrendChart({ trend, selected, average }: {
               </Link>
             );
           })}
-          {average !== null && (
+          {/* one dashed line at a time: the budget says more than the average */}
+          {average !== null && !budgets.length && (
             <div aria-hidden className="border-muted-foreground/60 pointer-events-none absolute inset-x-0 border-t border-dashed"
               style={{ bottom: `${(average / max) * 100}%` }} />
           )}
@@ -180,10 +261,12 @@ function TrendChart({ trend, selected, average }: {
           </span>
         ))}
       </div>
-      {average !== null && (
+      {(average !== null || budgets.length > 0) && (
         <figcaption className="text-muted-foreground mt-2 flex items-center gap-1.5 text-xs">
-          <span aria-hidden className="border-muted-foreground/50 w-4 border-t border-dashed" />
-          Average {money(average)} a month
+          <span aria-hidden className={cn("w-4 border-t border-dashed", budgets.length ? "border-muted-foreground border-t-[1.5px]" : "border-muted-foreground/50")} />
+          {budgets.length > 0 && <>Budget{budgets.length === 1 && ` ${moneyShort(budgets[0])}`}</>}
+          {budgets.length > 0 && average !== null && " · "}
+          {average !== null && <>Average {money(average)} a month</>}
         </figcaption>
       )}
     </figure>

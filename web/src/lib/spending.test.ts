@@ -1,7 +1,7 @@
 // Run: npx tsx src/lib/spending.test.ts
 import assert from "node:assert/strict";
 import {
-  ADJUSTMENT, UNKNOWN_STORE, addMonths, isMonth, localDate, monthlyTotals, summariseMonth, type SpendLine, type SpendReceipt,
+  ADJUSTMENT, UNKNOWN_STORE, addMonths, fromExpense, isMonth, localDate, monthlyTotals, summariseMonth, type SpendLine, type SpendReceipt,
 } from "./spending";
 
 const line = (name: string, line_total: number, category_id: string | null, extra: Partial<SpendLine> = {}): SpendLine =>
@@ -59,4 +59,14 @@ assert.deepEqual(dec.stores.map((s) => [s.name, s.amount]), [["Lotus's", 34.5], 
 
 // empty month
 assert.deepEqual(summariseMonth(receipts, "2026-10", cats, "Other").categories, []);
+// spending without a receipt counts in the month, its category and its place
+{
+  const e = fromExpense({ id: "e", amount: 35, place: "Pasar malam", spent_on: "2026-12-12", category_id: "meat" });
+  const loose = fromExpense({ id: "f", amount: 5.5, place: "Kedai", spent_on: "2026-12-31", category_id: null });
+  assert.equal(monthlyTotals([e, loose]).get("2026-12"), 40.5);
+  const s = summariseMonth([e, loose], "2026-12", cats, "No category");
+  assert.deepEqual(s.categories.map((c) => [c.name, c.amount]), [["Meat & Seafood", 35], ["No category", 5.5]]); // no adjustment row
+  assert.deepEqual(s.stores.map((x) => x.name), ["Pasar malam", "Kedai"]);
+}
+
 console.log("spending tests passed");

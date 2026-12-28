@@ -2,6 +2,7 @@
 
 import { useId, useMemo, useState } from "react";
 import { Plus } from "lucide-react";
+import { parseList } from "@/lib/entry";
 import { type Known, splitAmount, suggest } from "@/lib/item-names";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
@@ -12,10 +13,12 @@ import { cn } from "@/lib/utils";
  * Apples), so the same item keeps the same name and its prices stay together. Tapping a
  * suggestion fills it in (an amount typed first is kept: "2 appl" -> "2 Apples"); Add as usual.
  */
-export function AddItemField({ value, onChange, onAdd, placeholder, known, onListKeys, inputRef }: {
+export function AddItemField({ value, onChange, onAdd, onPasteList, placeholder, known, onListKeys, inputRef }: {
   value: string;
   onChange: (v: string) => void;
   onAdd: (raw: string) => void;
+  /** several items were pasted into the field */
+  onPasteList: (text: string) => void;
   placeholder: string;
   known: Known[];
   /** itemKey()s of what's on this list already */
@@ -46,6 +49,15 @@ export function AddItemField({ value, onChange, onAdd, placeholder, known, onLis
           role="combobox" aria-expanded={shown} aria-controls={listId} aria-autocomplete="list"
           aria-activedescendant={shown && active >= 0 ? `${listId}-${active}` : undefined}
           onChange={(e) => { onChange(e.target.value); setOpen(true); setActive(-1); }}
+          onPaste={(e) => {
+            // a one-line field would run the lines together: open them as a list instead
+            const text = e.clipboardData.getData("text");
+            const n = parseList(text).length;
+            if (n < 2 || (n < 3 && !text.trim().includes("\n"))) return;
+            e.preventDefault();
+            e.currentTarget.blur();
+            onPasteList(text);
+          }}
           onFocus={() => setOpen(true)}
           // closing on blur is delayed a moment so a tap on a suggestion still lands
           onBlur={() => setTimeout(() => setOpen(false), 150)}

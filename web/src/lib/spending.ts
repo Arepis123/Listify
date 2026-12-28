@@ -22,6 +22,30 @@ export interface SpendReceipt {
   confirmed_at: string | null;
   lists: { title: string; store_name: string | null } | null;
   receipt_lines: SpendLine[];
+  /** typed in without a receipt (see fromExpense) */
+  manual?: true;
+}
+
+/** Spending typed in without a receipt */
+export interface Expense {
+  id: string;
+  amount: number;
+  /** where, or what for */
+  place: string;
+  spent_on: string; // yyyy-mm-dd
+  category_id: string | null;
+}
+
+/** As a one-line receipt, so it counts everywhere a receipt does. */
+export function fromExpense(e: Expense): SpendReceipt {
+  return {
+    id: e.id, list_id: null, total: Number(e.amount), store_name: e.place, purchased_at: e.spent_on, confirmed_at: null,
+    lists: null, manual: true,
+    receipt_lines: [{
+      item_name: e.place, raw_name: e.place, line_total: Number(e.amount), is_discount: false, excluded: false,
+      list_items: { category_id: e.category_id },
+    }],
+  };
 }
 
 export const ADJUSTMENT = "adjust";
@@ -66,10 +90,11 @@ export function isMonth(s: string | undefined): s is string {
   return !!s && /^\d{4}-(0[1-9]|1[0-2])$/.test(s);
 }
 
-export function monthLabel(month: string, style: "long" | "short" = "long"): string {
+/** long: "December 2026" · full: "December" · short: "Dec" */
+export function monthLabel(month: string, style: "long" | "full" | "short" = "long"): string {
   const [y, m] = month.split("-").map(Number);
   return new Date(Date.UTC(y, m - 1, 15)).toLocaleDateString("en-MY", {
-    month: style, ...(style === "long" ? { year: "numeric" } : {}), timeZone: "UTC",
+    month: style === "short" ? "short" : "long", ...(style === "long" ? { year: "numeric" } : {}), timeZone: "UTC",
   });
 }
 

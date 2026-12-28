@@ -30,10 +30,33 @@ data (nothing is saved), before setting up a household. It's remembered on the a
 switcher above "Shopping lists", or Settings → Switch or join). It's a household only they are in and
 nobody can join, so its lists, receipts, spending and prices stay private.
 
-**Notifications.** Settings → Notifications has two switches per device: **Household lists**
+**Monthly budget.** Spending → Set a monthly budget: one amount per household (a personal space
+has its own), used every month until it's changed; earlier months keep the budget they had. The
+page shows what's left, turning amber at 80% and red when over, and the chart marks the budget.
+Spending that has no receipt (pasar malam, a lost receipt) can be added there too, so the month
+adds up. While planning, a list shows roughly what it will cost, from the last price paid for each
+item (at the list's store if there is one), next to what's left of the budget.
+
+**Notes.** While planning, tap an item to rename it or give it a note ("the blue packet"). The note
+shows under the item in the shop, and goes along when a list is duplicated or items are moved.
+
+**Paste a list.** A list's ⋯ menu → Paste a list (or paste several lines into the Add field): a
+WhatsApp message or a note becomes items, with amounts ("2 susu", "ayam 1kg"), notes in brackets,
+and bullets, chat names and headings left out. You see what was found before it's added; items
+already on the list aren't added twice.
+
+**Export.** Settings → Export makes an Excel file of the household being shown, for a month, a year or
+everything: spending, items bought with prices, and lists. It's made in the background (the
+`exports` table is the queue, the file goes to a private storage bucket), so the page can be left:
+whoever asked gets a notification, and can save the file from that page for 7 days. A job that was
+cut off is taken up again when the page is open, or by `/api/keep-awake`, which also deletes old
+files. It's a copy to keep or work with; it can't be loaded back in.
+
+**Notifications.** Settings → Notifications has three switches per device: **Household lists**
 (someone creates a list, or adds / changes / removes items; batched into one message per list
-after a pause, never for your own changes or for ticks) and **Receipts** (ready to review, or
-couldn't be read). Web Push: free, no extra service. On iPhone it only works in the Home Screen
+after a pause, never for your own changes or for ticks), **Receipts** (ready to review, or
+couldn't be read) and **Budget** (80% used, and used up: once each a month; whoever added the
+spending sees it in the app instead). Web Push: free, no extra service. On iPhone it only works in the Home Screen
 app (iOS 16.4+), and only in production builds (the service worker isn't registered by `next dev`).
 
 **Store aisle order.** Settings → Categories → "Order for" a store sets the category order for
@@ -49,8 +72,8 @@ weight (`0.385 KG X 5.99`) it's read automatically; when it only prints the tota
 weight from the price sticker on the review screen (`0.385` or `385g`). Once an item has been
 bought by weight, its line asks for the weight every time, and Price history compares it per kg.
 
-**No signal in the shop?** Ticks are saved on the phone and synced when the connection returns,
-and a service worker (`web/public/sw.js`, production builds only) keeps the last copy of each
+**No signal in the shop?** Ticks and newly added items are saved on the phone and synced when the
+connection returns (if someone else added the same item meanwhile, it stays one item), and a service worker (`web/public/sw.js`, production builds only) keeps the last copy of each
 list you've opened so the app still reopens offline.
 
 Why the OCR is not on Vercel: Python OCR libraries exceed Vercel's 250 MB function limit.
@@ -130,6 +153,12 @@ cd web && npx tsx src/lib/matching.test.ts   # receipt ↔ list matching
 cd web && npx tsx src/lib/categories.test.ts # item → aisle guesses
 cd web && npx tsx src/lib/receipt-lines.test.ts # duplicate scans merged
 cd web && npx tsx src/lib/spending.test.ts   # monthly / category totals
+cd web && npx tsx src/lib/budget.test.ts     # which budget applies, 80% / 100%
+cd web && npx tsx src/lib/estimate.test.ts   # what a list will cost
+cd web && npx tsx src/lib/entry.test.ts      # typed and pasted items, amounts, notes
+cd web && npx tsx src/lib/offline-adds.test.ts # items added without signal
+cd web && npx tsx src/lib/xlsx.test.ts       # the exported spreadsheet
+cd web && npx tsx src/lib/export-period.test.ts # which months an export covers
 cd web && npx tsx src/lib/prices.test.ts     # per-kg prices, weights from stickers
 cd web && npx tsx src/lib/push-message.test.ts # notification text
 cd web && npx tsx src/lib/list-name.test.ts  # default list names
@@ -143,7 +172,10 @@ cd web && npx tsx src/lib/store-layouts.test.ts # category order per store
   fees, ≈ 40,000 compressed receipts; older photos stay readable in Supabase Storage); without it,
   Supabase Storage: 1 GB ≈ 4,000–5,000 compressed receipts. Settings → "Keep receipt photos" off
   deletes each photo after confirming (prices are kept).
-- **Supabase pauses** projects after 7 days with no activity; normal weekly use keeps it awake,
-  otherwise click "Restore" in the dashboard.
+- **Supabase pauses** projects after 7 days with little activity ("a few user requests to the
+  database each day" is typically enough). `web/vercel.json` has Vercel call `/api/keep-awake`
+  three times a day to make those requests, on the production deployment only (Vercel → Settings →
+  Cron Jobs shows them). If it does get paused, click "Restore" in the dashboard. Optional: set
+  `CRON_SECRET` in Vercel to a long random string, so only Vercel can call it.
 - **Vercel Hobby**: the scan route uses `maxDuration = 60`; the app wakes the OCR server first so
   the scan itself takes a few seconds.

@@ -13,6 +13,8 @@ assert.equal(itemKey("Apples"), itemKey("apple "));
 assert.equal(itemKey("Tomatoes"), itemKey("TOMATO"));
 assert.equal(itemKey("Eggs (30)"), "egg 30");
 assert.equal(itemKey("Kicap manis"), "kicap manis");
+assert.notEqual(itemKey("牛奶"), itemKey("鸡蛋"));
+assert.equal(itemKey("  "), "");
 assert.notEqual(itemKey("Kimball Tomato Sauce"), itemKey("Life Tomato Sauce"));
 
 assert.deepEqual(splitAmount("2 appl"), { prefix: "2 ", name: "appl" });

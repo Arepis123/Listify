@@ -16,9 +16,10 @@ import { DatePicker } from "@/components/date-picker";
 import { Field, FieldLabel } from "@/components/ui/field";
 import { type PushPrefs, type PushState, getPrefs, pushState, setPrefs } from "@/lib/push-client";
 import {
-  attachReceiptPhotos, categoriseReceiptItems, discardEmptyTrip, prepareReceiptUpload, removeReceiptPhotos,
+  attachReceiptPhotos, categoriseReceiptItems, checkReceiptBudget, discardEmptyTrip, prepareReceiptUpload, removeReceiptPhotos,
   startTripFromReceipt,
 } from "../../../../actions";
+import { type Unbought, UnboughtDialog } from "../unbought-dialog";
 import { AlertTriangle, Bell, BellRing, Camera, CheckCircle2, ChevronLeft, Hourglass, ImageIcon, Loader2, Plus, RefreshCw, ScanLine, Weight, X } from "lucide-react";
 import { toast } from "sonner";
 import type { RealtimePostgresChangesPayload } from "@supabase/supabase-js";
@@ -61,14 +62,22 @@ const STUCK_AFTER_MS = 30 * 60 * 1000;
 
 async function wakeOcr(onTick: (s: number) => void): Promise<boolean> {
   const started = Date.now();
-  // free server: a cold start can take a couple of minutes
-  while (Date.now() - started < 300_000) {
-    try {
-      const r = await fetch("/api/ocr/wake", { cache: "no-store" });
-      if (r.ok && (await r.json()).ready) return true;
-    } catch { /* keep trying */ }
-    onTick(Math.round((Date.now() - started) / 1000));
-    await new Promise((res) => setTimeout(res, 4000));
+  // free server: a cold start can take a couple of minutes. Each call waits up to ~50 s for it;
+  // if Render is refusing wake-ups (too many, too fast), give it half a minute before asking again
+  const tick = setInterval(() => onTick(Math.round((Date.now() - started) / 1000)), 1000);
+  try {
+    while (Date.now() - started < 360_000) {
+      let limited = false;
+      try {
+        const r = await fetch("/api/ocr/wake", { cache: "no-store" });
+        const body = r.ok ? ((await r.json()) as { ready?: boolean; limited?: boolean }) : {};
+        if (body.ready) return true;
+        limited = !!body.limited;
+      } catch { /* keep trying */ }
+      await new Promise((res) => setTimeout(res, limited ? 30_000 : 4000));
+    }
+  } finally {
+    clearInterval(tick);
   }
   return false;
 }
@@ -92,6 +101,9 @@ export function ReceiptFlow({ list: initialList, items, initialReceipt, initialL
   // photos picked but not sent yet: a long receipt can be taken in parts, top to bottom
   const [parts, setParts] = useState<{ file: File; url: string }[]>([]);
   const [now, setNow] = useState(() => Date.now());
+  // after confirming: items still unticked on the trip. Kept here, not in the editor, which is
+  // remounted when the "confirmed" update arrives and would lose the dialog.
+  const [unbought, setUnbought] = useState<Unbought[] | null>(null);
 
   // server data is the source of truth after router.refresh()
   const [prevInitial, setPrevInitial] = useState(initialReceipt);
@@ -172,6 +184,7 @@ export function ReceiptFlow({ list: initialList, items, initialReceipt, initialL
     let res: Response | null = null;
     let body: { error?: string; waking?: boolean } = {};
     for (let attempt = 0; attempt < 3; attempt++) {
+      if (attempt > 0) await new Promise((r) => setTimeout(r, 20_000)); // don't pile up wake-ups
       res = await fetch(`/api/receipts/${id}/scan`, { method: "POST" });
       body = await res.json().catch(() => ({}));
       if (res.ok || !body.waking) break; // only a still-waking server is worth retrying
@@ -371,7 +384,13 @@ export function ReceiptFlow({ list: initialList, items, initialReceipt, initialL
           plannedStore={list?.store_name ?? null}
           onRescan={() => scan(receipt.id)}
           onReplace={addPart}
+          onUnbought={setUnbought}
         />
+      )}
+      {unbought && receipt?.list_id && (
+        <UnboughtDialog householdId={receipt.household_id} listId={receipt.list_id} items={unbought}
+          onClose={() => { router.push(`/lists/${receipt.list_id}`); router.refresh(); }}
+          onMoved={(id) => router.push(`/lists/${id}`)} />
       )}
     </main>
   );
@@ -406,8 +425,8 @@ function NotifyMe() {
     <Button variant="outline" disabled={busy} onClick={async () => {
       setBusy(true);
       try {
-        // receipts only: list notifications stay as they were (Settings → Notifications)
-        const next = { receipts: true, lists: prefs?.lists ?? false };
+        // receipts only: the other kinds stay as they were (Settings → Notifications)
+        const next = { receipts: true, lists: prefs?.lists ?? false, budget: prefs?.budget ?? false };
         const s = await setPrefs(next);
         setState(s);
         setLocal(s === "on" ? next : null);
@@ -512,10 +531,12 @@ function Uploader({ onFile, hasImage }: { onFile: (f: File) => void; hasImage: b
 
 const NEW_ITEM = "__new__";
 
-function ReviewEditor({ receipt, initialLines, items, imageUrls, keepImages, weighedNames, known, plannedStore, onRescan, onReplace }: {
+function ReviewEditor({ receipt, initialLines, items, imageUrls, keepImages, weighedNames, known, plannedStore, onRescan, onReplace, onUnbought }: {
   receipt: Receipt; initialLines: ReceiptLine[]; items: ListItem[]; imageUrls: string[];
   keepImages: boolean; weighedNames: string[]; known: Known[]; plannedStore: string | null;
   onRescan: () => void; onReplace: (f: File) => void;
+  /** confirmed, and these items on the trip were never ticked */
+  onUnbought: (items: Unbought[]) => void;
 }) {
   const supabase = createClient();
   const router = useRouter();
@@ -602,6 +623,18 @@ function ReviewEditor({ receipt, initialLines, items, imageUrls, keepImages, wei
       await categoriseReceiptItems(receipt.id,
         lines.filter((l) => !l.matched_item_id && !l.excluded && !l.is_discount).map((l) => l.id)).catch(() => {});
       if (!keepImages && receipt.storage_path) await removeReceiptPhotos(receipt.id);
+      // did this receipt take the month to 80% or 100% of its budget? (best effort)
+      const budget = await checkReceiptBudget(receipt.id).catch(() => null);
+      if (budget) toast.warning(budget.title, { description: budget.body, duration: 8000 });
+      // anything still unticked wasn't bought: offer to start the next list with it
+      const { data: left } = receipt.list_id
+        ? await supabase.from("list_items").select("id, name, quantity, unit")
+          .eq("list_id", receipt.list_id).eq("checked", false).order("position")
+        : { data: null };
+      if (left?.length) {
+        onUnbought(left as Unbought[]);
+        return; // the receipt is saved; the dialog decides where to go next
+      }
       router.push(`/lists/${receipt.list_id}`);
       router.refresh();
     } catch (e) {

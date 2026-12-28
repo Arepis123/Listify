@@ -1,6 +1,6 @@
 import Link from "next/link";
 import { cookies } from "next/headers";
-import { ArrowLeftRight, ChevronRight, CircleHelp, Home, Lock, Moon, Tags, Users } from "lucide-react";
+import { ArrowLeftRight, ChevronRight, CircleHelp, FileSpreadsheet, Home, Lock, Moon, Tags, Users } from "lucide-react";
 import { requireHousehold } from "@/lib/household";
 import { LIST_SIZE_COOKIE, parseListSize } from "@/lib/list-size";
 import { parseTheme, THEME_COOKIE } from "@/lib/theme";
@@ -59,6 +59,7 @@ export default async function SettingsPage() {
           value={others === 0 ? "Just this one" : `${others} other${others === 1 ? "" : "s"}`} />
         <SettingsRow href="/settings/categories" icon={Tags} label="Categories"
           value={storeOrders ? `${categories ?? 0} · ${storeOrders} store order${storeOrders === 1 ? "" : "s"}` : categories ?? 0} />
+        <SettingsRow href="/settings/export" icon={FileSpreadsheet} label="Export" value="Spreadsheet" />
       </SettingsGroup>
 
       <SettingsGroup title="This device">

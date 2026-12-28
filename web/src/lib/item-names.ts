@@ -20,14 +20,34 @@ function words(name: string): string[] {
   return name.toLowerCase().replace(/[^a-z0-9]+/g, " ").trim().split(" ").filter(Boolean);
 }
 
-/** The same key for names that mean the same item: "Apples", "apple ", "APPLE" -> "apple". */
+/**
+ * The same key for names that mean the same item: "Apples", "apple ", "APPLE" -> "apple". Names
+ * without any Latin letters or numbers ("牛奶") are their own key, not all the same empty one.
+ */
 export function itemKey(name: string): string {
-  return words(name).map(singular).join(" ");
+  return words(name).map(singular).join(" ") || name.trim().toLowerCase();
 }
+
+/** How units are written (English and Malay) -> the short form kept on the list. */
+const UNIT_WORDS: Record<string, string> = {
+  kg: "kg", kgs: "kg", kilo: "kg", kilos: "kg", g: "g", gm: "g", gram: "g", grams: "g",
+  l: "l", litre: "l", litres: "l", liter: "l", liters: "l", ml: "ml",
+  pcs: "pcs", pc: "pcs", biji: "pcs", pack: "pack", packs: "pack", pek: "pack", bungkus: "pack", bks: "pack",
+  pkt: "pkt", packet: "pkt", packets: "pkt", paket: "pkt",
+  btl: "btl", bottle: "btl", bottles: "btl", botol: "btl", tin: "tin", tins: "tin",
+};
+/** Regex source matching any of them, longest first ("packs" before "pack") */
+export const UNIT = Object.keys(UNIT_WORDS).sort((a, b) => b.length - a.length).join("|");
+
+export function unitOf(word: string | undefined): string | null {
+  return word ? UNIT_WORDS[word.toLowerCase()] ?? null : null;
+}
+
+const LEADING_AMOUNT = new RegExp(`^(\\s*\\d+(?:[.,]\\d+)?\\s*(?:${UNIT})?\\s+)(.*)$`, "i");
 
 /** "2 apples" -> { prefix: "2 ", name: "apples" }: what's typed before the item name (amount). */
 export function splitAmount(raw: string): { prefix: string; name: string } {
-  const m = raw.match(/^(\s*\d+(?:[.,]\d+)?\s*(?:kg|g|l|ml|pcs|pack|pkt|btl|tin)?\s+)(.*)$/i);
+  const m = raw.match(LEADING_AMOUNT);
   return m ? { prefix: m[1].replace(/^\s+/, ""), name: m[2] } : { prefix: "", name: raw };
 }
 

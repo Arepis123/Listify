@@ -108,6 +108,8 @@ export interface PushPrefs {
   receipts: boolean;
   /** someone in the household created a list or changed its items */
   lists: boolean;
+  /** the month's budget is nearly used, or used up */
+  budget: boolean;
 }
 
 /** This device's choices, or null when it has no notifications on at all. */
@@ -117,8 +119,10 @@ export async function getPrefs(): Promise<PushPrefs | null> {
     const sub = await currentSubscription();
     if (!sub) return null;
     const { data } = await createClient().from("push_subscriptions")
-      .select("notify_receipts, notify_lists").eq("endpoint", sub.endpoint).maybeSingle();
-    return data ? { receipts: data.notify_receipts as boolean, lists: data.notify_lists as boolean } : null;
+      .select("notify_receipts, notify_lists, notify_budget").eq("endpoint", sub.endpoint).maybeSingle();
+    return data ? {
+      receipts: data.notify_receipts as boolean, lists: data.notify_lists as boolean, budget: data.notify_budget as boolean,
+    } : null;
   } catch {
     return null;
   }
@@ -126,10 +130,10 @@ export async function getPrefs(): Promise<PushPrefs | null> {
 
 /**
  * Save this device's choices. Turning the first kind on asks for permission and subscribes
- * (call straight from a tap); turning both off unsubscribes the device. Returns the new state.
+ * (call straight from a tap); turning all off unsubscribes the device. Returns the new state.
  */
 export async function setPrefs(prefs: PushPrefs): Promise<PushState> {
-  if (!prefs.receipts && !prefs.lists) {
+  if (!prefs.receipts && !prefs.lists && !prefs.budget) {
     await disablePush();
     return "off";
   }
@@ -140,7 +144,7 @@ export async function setPrefs(prefs: PushPrefs): Promise<PushState> {
   const sub = await currentSubscription();
   if (!sub) return pushState();
   const { error } = await createClient().from("push_subscriptions")
-    .update({ notify_receipts: prefs.receipts, notify_lists: prefs.lists }).eq("endpoint", sub.endpoint);
+    .update({ notify_receipts: prefs.receipts, notify_lists: prefs.lists, notify_budget: prefs.budget }).eq("endpoint", sub.endpoint);
   if (error) throw new Error(error.message);
   return "on";
 }
