@@ -116,11 +116,17 @@ function minutesSince(iso: string | null, now: number): number {
   return iso ? Math.max(0, Math.floor((now - new Date(iso).getTime()) / 60000)) : 0;
 }
 
-/** What a receipt came to: its printed total, else its lines added up. */
-function amountOf({ receipt, lines }: TripReceipt): number | null {
-  if (receipt.status !== "review" && receipt.status !== "confirmed") return null;
-  return receipt.total != null ? Number(receipt.total)
-    : lines.filter((l) => !l.excluded).reduce((s, l) => s + Number(l.line_total || 0), 0);
+/** What a receipt says: its items on the list (ids, joined) and what it came to. */
+interface Filled { items: string; amount: number }
+
+function filledIn(lines: ReceiptLine[], total: number | null): Filled {
+  const included = lines.filter((l) => !l.excluded);
+  return {
+    items: included.map((l) => l.matched_item_id).filter(Boolean).join(" "),
+    // the printed total, else its lines added up
+    amount: total != null && Number.isFinite(Number(total)) ? Number(total)
+      : included.reduce((s, l) => s + (Number(l.line_total) || 0), 0),
+  };
 }
 
 /**
@@ -149,6 +155,8 @@ export function ReceiptFlow({ list: initialList, items, receipts: loaded, keepIm
     { at: string; ids: string[]; phase: Phase; waited: number; preview?: string; count?: string } | null>(null);
   const [errors, setErrors] = useState<Record<string, string | undefined>>({});
   const [now, setNow] = useState(() => Date.now());
+  // what's filled in on each receipt right now, saved or not: the others go by it too
+  const [filled, setFilled] = useState<Record<string, Filled>>({});
   // after confirming: items still unticked on the trip. Kept here, not in the editor, which is
   // remounted when the "confirmed" update arrives and would lose the dialog.
   const [unbought, setUnbought] = useState<Unbought[] | null>(null);
@@ -183,6 +191,10 @@ export function ReceiptFlow({ list: initialList, items, receipts: loaded, keepIm
   const current = view === NEW ? null : shown.find((r) => r.id === view) ?? nextReceipt(shown);
   const at = current?.id ?? NEW;
   const several = shown.length > 1;
+  /** null until it's read */
+  const contents = ({ receipt, lines }: TripReceipt): Filled | null =>
+    (receipt.status === "review" || receipt.status === "confirmed" ? filled[receipt.id] ?? filledIn(lines, receipt.total) : null);
+  const here = loaded.filter((l) => shown.some((r) => r.id === l.receipt.id));
   /** one is being added: its tab stays while its photo isn't sent, whichever one is shown */
   const adding = !current || !!drafts[NEW]?.length || sending?.at === NEW;
   // with several on a small phone the tabs scroll: keep the open one in view
@@ -541,8 +553,9 @@ export function ReceiptFlow({ list: initialList, items, receipts: loaded, keepIm
               receipt={review.receipt}
               initialLines={review.lines}
               items={items}
-              elsewhere={several ? new Set(loaded.filter((l) => l !== review)
-                .flatMap((l) => l.lines.filter((x) => !x.excluded && x.matched_item_id).map((x) => x.matched_item_id!))) : null}
+              elsewhere={several ? new Set(here.filter((l) => l !== review).flatMap((l) => contents(l)?.items.split(" ") ?? [])) : null}
+              onFilled={(f) => setFilled((cur) =>
+                (cur[id]?.items === f.items && cur[id].amount === f.amount ? cur : { ...cur, [id]: f }))}
               imageUrls={review.imageUrls}
               keepImages={keepImages}
               weighedNames={weighedNames}
@@ -560,7 +573,7 @@ export function ReceiptFlow({ list: initialList, items, receipts: loaded, keepIm
     );
   }
 
-  const amounts = loaded.filter((l) => shown.some((r) => r.id === l.receipt.id)).map(amountOf);
+  const amounts = here.map((l) => contents(l)?.amount ?? null);
   const together = amounts.reduce<number>((s, a) => s + (a ?? 0), 0);
 
   return (
@@ -587,7 +600,7 @@ export function ReceiptFlow({ list: initialList, items, receipts: loaded, keepIm
             {shown.map((r, i) => (
               <ReceiptTab key={r.id} id={r.id} name={`Receipt ${i + 1}`} done={r.status === "confirmed"}
                 note={sending?.ids.includes(r.id) || sending?.at === r.id ? "Sending…"
-                  : r.status === "confirmed" ? money(amountOf(loaded.find((l) => l.receipt.id === r.id) ?? { receipt: r, lines: [], imageUrls: [] }))
+                  : r.status === "confirmed" ? money(amounts[here.findIndex((l) => l.receipt.id === r.id)])
                   : TAB_NOTE[r.status]} />
             ))}
             {adding && <ReceiptTab id={NEW} name={`Receipt ${shown.length + 1}`} note={sending?.at === NEW ? "Sending…" : "New"} />}
@@ -791,10 +804,12 @@ function Uploader({ onFile, kind }: { onFile: (f: File) => void; kind: keyof typ
 
 const NEW_ITEM = "__new__";
 
-function ReviewEditor({ receipt, initialLines, items, elsewhere, imageUrls, keepImages, weighedNames, known, plannedStore, locked, onRescan, onReplace, onSaved }: {
+function ReviewEditor({ receipt, initialLines, items, elsewhere, onFilled, imageUrls, keepImages, weighedNames, known, plannedStore, locked, onRescan, onReplace, onSaved }: {
   receipt: Receipt; initialLines: ReceiptLine[]; items: ListItem[]; imageUrls: string[];
   /** ids of the items on the trip's other receipts; null when this is the only one */
   elsewhere: Set<string> | null;
+  /** what's filled in, whenever it changes */
+  onFilled: (f: Filled) => void;
   keepImages: boolean; weighedNames: string[]; known: Known[]; plannedStore: string | null;
   /** another receipt is being sent, so this one can't be sent again yet */
   locked: boolean;
@@ -818,12 +833,12 @@ function ReviewEditor({ receipt, initialLines, items, elsewhere, imageUrls, keep
   const totalNum = total ? Number(total) : null;
   // rounding adjustments and SST make small gaps normal
   const mismatch = totalNum != null && Math.abs(totalNum - sum) > 0.1;
-  const matchedIds = new Set(included.map((l) => l.matched_item_id).filter(Boolean));
-  const notOnReceipt = useMemo(
-    () => items.filter((i) => !matchedIds.has(i.id) && !i.unit_price && !elsewhere?.has(i.id)),
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-    [items, lines, elsewhere],
-  );
+  const now = filledIn(lines, totalNum);
+  useEffect(() => onFilled({ items: now.items, amount: now.amount }),
+    // eslint-disable-next-line react-hooks/exhaustive-deps -- only when they change
+    [now.items, now.amount]);
+  const matchedIds = new Set(now.items.split(" "));
+  const notOnReceipt = items.filter((i) => !matchedIds.has(i.id) && !elsewhere?.has(i.id));
 
   function update(id: string, patch: Partial<ReceiptLine>) {
     setLines((cur) => cur.map((l) => (l.id === id ? { ...l, ...patch } : l)));

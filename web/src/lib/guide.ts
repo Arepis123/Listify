@@ -109,7 +109,7 @@ export const GUIDE: Topic[] = [
       {
         id: "rename-delete", title: "Rename or delete a list", link: LISTS, words: "remove name nama padam buang",
         steps: ["Open the list and tap {more}.", "Tap **Rename list** or **Delete list**."],
-        tip: "Deleting a list also removes its receipt and the prices from it, for everyone in the household. This can't be undone.",
+        tip: "Deleting a list also removes its receipts and the prices from them, for everyone in the household. This can't be undone.",
       },
     ],
   },
@@ -153,6 +153,7 @@ export const GUIDE: Topic[] = [
         steps: [
           "Tap **Finish & scan receipt**. The trip moves to **Past trips**.",
           "Scan the receipt now, or go back and do it later: open the trip and tap **Scan receipt**.",
+          "Paid in two goes? Add both receipts to the same trip: see “Add two receipts for one trip”.",
         ],
         tip: "Finished too early? Tap {more}, then **Back to planning**.",
       },
@@ -163,19 +164,21 @@ export const GUIDE: Topic[] = [
           "After you confirm the receipt, Listify asks about the items you didn't tick.",
           "Untick any you no longer need.",
           "Under **Move to**, choose a new list or one you're already planning.",
+          "Are they on a receipt you haven't scanned yet? Tap **On another receipt? Add that one first**.",
         ],
         tip: "Skipped it? Open the trip under **Past trips** and tap **Move to a list**.",
       },
     ],
   },
   {
-    id: "receipts", group: "Every trip", title: "Scan a receipt", summary: "Take the photo, check it, save the prices",
+    id: "receipts", group: "Every trip", title: "Scan a receipt", summary: "One or more receipts, checked and saved",
     howTos: [
       {
         id: "scan", title: "Scan a receipt", link: LISTS, words: "photo camera read ocr resit gambar imbas",
         steps: [
           "Finish your trip, or open a past one, and tap **Scan receipt**.",
           "Tap **Take photo**, or **Choose from library** if you have the photo already.",
+          "Got more than one receipt for this trip? Tap **Add another receipt** and take that one too.",
           "Tap **Read receipt**, and keep the page open until reading starts.",
           "Now you can leave. The list shows **Receipt ready** when it's time to check it.",
         ],
@@ -189,7 +192,7 @@ export const GUIDE: Topic[] = [
           "Fill the photo with the receipt, with all four edges showing.",
           "Check that you can read the small print yourself before sending it.",
         ],
-        tip: "Receipts fade. Take the photo on the day, even if you check it later.",
+        tip: "A slight slant is fine. Receipts fade, so take the photo on the day, even if you check it later.",
       },
       {
         id: "long-receipt", title: "Scan a long receipt", words: "parts several photos next part panjang bahagian",
@@ -205,16 +208,37 @@ export const GUIDE: Topic[] = [
         words: "second another separate split several more paid twice combine dua resit asing berasingan gabung bayar",
         steps: [
           "Take the photo of the first receipt, then tap **Add another receipt** and take the other one.",
-          "Send them together. Each one is read on its own, and has its own tab.",
-          "Check a receipt and tap **Confirm & save prices**. Listify then opens the next one.",
+          "Tap the button at the bottom to read them together. Each one gets its own tab.",
+          "Check a receipt against its own total and tap **Confirm & save prices**. Listify then opens the next one.",
+          "What they come to together is shown under the tabs.",
         ],
-        tip: "Found another one later? Open the trip, tap {more}, then **Add another receipt**. The trip and Spending add them all up.",
+        tip: "An item on both receipts gets both prices added up. Use **Add next part** only when one receipt is too long for one photo.",
+      },
+      {
+        id: "add-receipt-later", title: "Add a receipt to a saved trip", link: LISTS,
+        words: "second forgot missing found later past lupa tertinggal kemudian tambah resit",
+        steps: [
+          "Open the trip under **Past trips**.",
+          "Tap {more}, then **Add another receipt**.",
+          "Take the photo, tap **Read receipt**, and check it as usual.",
+        ],
+        tip: "The prices you saved before stay as they are. The trip and Spending add the new receipt to them.",
+      },
+      {
+        id: "remove-receipt", title: "Remove a receipt added by mistake", link: LISTS,
+        words: "delete twice double same duplicate wrong buang padam dua kali silap",
+        steps: [
+          "Open the trip and tap **View receipts**.",
+          "Tap the tab of the receipt you don't want.",
+          "Scroll to the bottom, tap the remove button, then **Remove**.",
+        ],
+        tip: "Its prices and spending go, and the items stay on the list. Listify warns you when two receipts look the same.",
       },
       {
         id: "no-list", title: "Scan without a list", link: { href: "/scan", label: "Scan a receipt" }, words: "bought without list tanpa senarai terus",
         steps: [
           "On **Lists**, tap {plus}, then **Scan a receipt**.",
-          "Take the photo and check it as usual.",
+          "Take the photo, add another receipt if there is one, and check it as usual.",
           "What you bought is saved as a trip under **Past trips**.",
         ],
       },
@@ -243,6 +267,7 @@ export const GUIDE: Topic[] = [
         id: "fix-receipt", title: "Correct a saved receipt", link: LISTS, words: "edit change mistake wrong betul ubah silap",
         steps: [
           "Open the trip and tap **View receipt**. You can also get there from **Receipts** under Spending.",
+          "If the trip has several, tap the tab of the one to correct.",
           "Tap **Edit** and change what's wrong.",
           "Tap **Confirm & save prices** again. Prices and spending are corrected too.",
         ],
@@ -269,7 +294,7 @@ export const GUIDE: Topic[] = [
           "Tap a category to see the items in it.",
           "Further down, tap a receipt to open it.",
         ],
-        tip: "Only receipts you've confirmed are counted.",
+        tip: "Only receipts you've confirmed are counted. Two receipts from the same trip are shown as one row, added up.",
       },
       {
         id: "budget", title: "Set a monthly budget", link: SPENDING, words: "limit amount left over warning bajet had",
@@ -471,6 +496,7 @@ export const GUIDE: Topic[] = [
           "Give it a few minutes, longer if nobody has scanned for a while. You don't need to stay on the page.",
           "If the page says it's taking unusually long, tap **Send again**. Your photo isn't lost.",
           "If it couldn't be read, tap **Try again**, or take a clearer photo.",
+          "If the photo couldn't be sent, check your connection and tap **Read receipt** again. The photo is still there.",
           "Still no luck? Use **Add spending without a receipt** so the month adds up.",
         ],
       },

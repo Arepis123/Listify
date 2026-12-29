@@ -127,7 +127,7 @@ function ScanStep() {
                 <Check className="size-3.5 shrink-0 text-emerald-600 dark:text-emerald-400" />{r.name}
                 {r.weight && <span className="text-muted-foreground truncate text-xs">{r.weight}</span>}
               </span>
-              <span className="tabular-nums">{rm(r.price)}</span>
+              <span className="shrink-0 tabular-nums">{rm(r.price)}</span>
             </p>
           </li>
         ))}
@@ -139,7 +139,7 @@ function ScanStep() {
       {/* shown once the receipt is confirmed */}
       <div className="bg-muted/50 mt-3 flex items-center justify-between gap-2 rounded-lg border py-1.5 pr-1.5 pl-3 text-sm">
         <span><b className="font-medium">1 item</b> <span className="text-muted-foreground">wasn&apos;t bought</span></span>
-        <span className="bg-background rounded-md border px-2 py-1 text-xs font-medium">Move to a list</span>
+        <span className="bg-background shrink-0 rounded-md border px-2 py-1 text-xs font-medium">Move to a list</span>
       </div>
     </Screen>
   );
@@ -193,7 +193,7 @@ function SpendStep() {
 const STEPS = [
   { title: "Plan at home", body: "Everyone at home adds to the same list, live. Type items or paste a whole message, add notes, and see roughly what it will cost.", view: PlanStep },
   { title: "Tick in the aisle", body: "Tap items as they go in the trolley, and add what you forgot. Shopping together? You see who ticked what.", view: ShopStep },
-  { title: "Snap the receipt", body: "Take a photo and get notified when the items and prices are ready to check. What you didn't buy can go on your next list.", view: ScanStep },
+  { title: "Snap the receipt", body: "You're told when it's ready to check. Two receipts for one trip? Add both. What you didn't buy can go on your next list.", view: ScanStep },
   { title: "See where it goes", body: "Set a monthly budget and see what's left. Receipts add up by category and store, and build your price history.", view: SpendStep },
 ];
 

@@ -165,6 +165,9 @@ docker run -d --name listify-ocr-dev -p 7860:7860 \
   -e OCR_API_KEY=<same as web/.env.local> -e ALLOW_HTTP=1 \
   -e ALLOWED_IMAGE_HOST=host.docker.internal -e ALLOWED_CALLBACK_HOST=host.docker.internal \
   listify-ocr
+# after changing ocr-service: build again, `docker rm -f listify-ocr-dev`, then the same docker run
+# (the running container keeps the old code). With R2 set up, ALLOWED_IMAGE_HOST also needs its host:
+# host.docker.internal,<R2_ACCOUNT_ID>.r2.cloudflarestorage.com
 # to feel Render's free plan locally, add: --cpus=0.1 --memory=512m -e OCR_THREADS=1
 
 cd web && npm install && npx next dev -p 3001 -H 0.0.0.0
