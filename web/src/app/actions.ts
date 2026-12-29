@@ -57,6 +57,9 @@ export async function createHousehold(_: FormState, form: FormData): Promise<For
   redirect("/");
 }
 
+/** join_household returns nothing for a wrong code, so that the try is still counted (10 an hour). */
+const WRONG_CODE = "That code doesn't match any household";
+
 export async function joinHousehold(_: FormState, form: FormData): Promise<FormState> {
   const supabase = await createClient();
   const { data: hid, error } = await supabase.rpc("join_household", {
@@ -64,6 +67,7 @@ export async function joinHousehold(_: FormState, form: FormData): Promise<FormS
     p_display_name: String(form.get("display_name") ?? "").trim(),
   });
   if (error) return { error: error.message };
+  if (!hid) return { error: WRONG_CODE };
   await setActiveHousehold(hid as string);
   redirect("/");
 }
@@ -79,7 +83,8 @@ export async function joinAnotherHousehold(_: FormState, form: FormData): Promis
     p_code: code,
     p_display_name: displayName, // same name as in the current household; editable after
   });
-  if (error) return { error: error.message === "Invalid invite code" ? "That code doesn't match any household" : error.message };
+  if (error) return { error: error.message };
+  if (!hid) return { error: WRONG_CODE };
   if (hid === household.id) return { error: `You're already in ${household.name}` };
   // already a member of that one too? joining is a no-op, so this just switches to it
   await setActiveHousehold(hid as string);

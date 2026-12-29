@@ -11,9 +11,8 @@ import { Button, buttonVariants } from "@/components/ui/button";
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card";
 import { PasswordInput } from "@/components/password-input";
 import { Label } from "@/components/ui/label";
+import { MIN_PASSWORD } from "@/lib/password";
 import { cn } from "@/lib/utils";
-
-const MIN_LENGTH = 6; // Supabase's default minimum
 
 export function NewPasswordForm({ email }: { email: string }) {
   const router = useRouter();
@@ -25,7 +24,7 @@ export function NewPasswordForm({ email }: { email: string }) {
   async function submit(e: React.FormEvent) {
     e.preventDefault();
     setError(null);
-    if (password.length < MIN_LENGTH) return setError(`Use at least ${MIN_LENGTH} characters.`);
+    if (password.length < MIN_PASSWORD) return setError(`Use at least ${MIN_PASSWORD} characters.`);
     if (password !== again) return setError("The two passwords don't match.");
     setBusy(true);
     const { error } = await createClient().auth.updateUser({ password });
@@ -56,12 +55,13 @@ export function NewPasswordForm({ email }: { email: string }) {
             <input type="email" autoComplete="username" value={email} readOnly hidden />
             <div className="space-y-2">
               <Label htmlFor="new-password">New password</Label>
-              <PasswordInput id="new-password" required minLength={MIN_LENGTH} autoComplete="new-password"
+              <PasswordInput id="new-password" required minLength={MIN_PASSWORD} autoComplete="new-password"
                 value={password} onChange={(e) => setPassword(e.target.value)} autoFocus />
+              <p className="text-muted-foreground text-xs">At least {MIN_PASSWORD} characters</p>
             </div>
             <div className="space-y-2">
               <Label htmlFor="new-password-again">Type it again</Label>
-              <PasswordInput id="new-password-again" required minLength={MIN_LENGTH} autoComplete="new-password"
+              <PasswordInput id="new-password-again" required minLength={MIN_PASSWORD} autoComplete="new-password"
                 value={again} onChange={(e) => setAgain(e.target.value)} />
             </div>
             {error && (

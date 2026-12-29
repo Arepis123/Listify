@@ -90,6 +90,11 @@ receipt lines and learned receipt texts, and `item_merges` remembers it: databas
 old name into the kept one whatever saves it (typing, a phone that was offline, a receipt).
 Renamed rows keep their old name in `merged_from`, so Merged names → Separate puts them back.
 
+**Security.** Row-level security limits every table to the household's members. Supabase limits
+sign-in tries per IP address, and Turnstile keeps bots out (Setup, step 4). After 10 wrong invite
+codes in an hour, an account has to wait (`join_household`, which counts them in `join_attempts`).
+`web/next.config.ts` sends headers that stop other sites from showing Listify inside their page.
+
 **No signal in the shop?** Ticks and newly added items are saved on the phone and synced when the
 connection returns (if someone else added the same item meanwhile, it stays one item), and a service worker (`web/public/sw.js`, production builds only) keeps the last copy of each
 list you've opened so the app still reopens offline.
@@ -102,7 +107,8 @@ Why the OCR is not on Vercel: Python OCR libraries exceed Vercel's 250 MB functi
 1. Create a project at supabase.com.
 2. SQL Editor → paste and run each file in `supabase/migrations/` in name order (oldest first), or `npx supabase link && npx supabase db push`.
 3. Authentication → Sign In / Providers → Email: either keep "Confirm email" on (free tier
-   sends only a few emails per hour) or turn it off for a family-only app.
+   sends only a few emails per hour) or turn it off for a family-only app. On the same page set
+   the minimum password length to 8 (`MIN_PASSWORD` in `web/src/lib/password.ts`).
 4. Project Settings → API: copy the Project URL and the publishable (or anon) key.
 
 ### 2. OCR service on Render (free)
@@ -128,6 +134,20 @@ before handing over a receipt, and the service keeps itself awake while it's rea
    `NEXT_PUBLIC_VAPID_PUBLIC_KEY` and `VAPID_PRIVATE_KEY` (server-only) for notifications —
    generate a pair with `npx web-push generate-vapid-keys`.
 3. Deploy. On iPhone: open in Safari → Share → **Add to Home Screen** for a full-screen app.
+
+### 4. Bot check on the login page (free, recommended)
+Cloudflare Turnstile on sign-in, sign-up and password reset. Most people never see it; when
+Cloudflare isn't sure, there's a box to tick. Supabase enforces it, so do this **in this order**:
+turned on in Supabase first, nobody can sign in.
+1. Cloudflare dashboard → Turnstile → **Add widget**: your app's hostname (`YOUR-APP.vercel.app`),
+   mode **Managed**. It gives a site key and a secret key.
+2. Vercel → Environment Variables: `NEXT_PUBLIC_TURNSTILE_SITE_KEY` = the site key. Redeploy (it's
+   built into the page) and check that you can still sign in.
+3. Supabase → Authentication → Bot and Abuse Protection → **Enable CAPTCHA protection**: Turnstile,
+   with the secret key. Sign in again in a private window.
+
+People who are signed in stay signed in. If sign-in ever breaks because of it, turn step 3 off:
+that's enough, without a deploy. Without the site key (local development) nothing is loaded.
 
 ### Local development (no cloud accounts needed)
 ```bash
@@ -185,6 +205,7 @@ cd web && npx tsx src/lib/store-names.test.ts # store names from receipts
 cd web && npx tsx src/lib/store-layouts.test.ts # category order per store
 cd web && npx tsx src/lib/guide.test.ts      # the guide matches the app
 cd web && npx tsx src/lib/whats-new.test.ts  # announcements: order, links, shown once
+cd web && npx tsx src/lib/turnstile.test.ts  # bot check: waiting, expired, blocked
 ```
 
 ## Free-tier notes
