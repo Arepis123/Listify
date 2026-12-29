@@ -490,6 +490,18 @@ export async function attachReceiptPhotos(receiptId: string, paths: string[]): P
   return { receipt: data };
 }
 
+/** Take one of a trip's receipts off it (added twice, or by mistake), with its prices and photos. */
+export async function removeReceipt(receiptId: string): Promise<{ error?: string }> {
+  const { supabase, receipt } = await myReceipt(receiptId);
+  if (!receipt) return {}; // already gone
+  const { error } = await supabase.rpc("remove_receipt", { p_receipt: receipt.id });
+  if (error) return { error: error.message };
+  const photos = [receipt.storage_path, ...(receipt.extra_paths ?? [])].filter((p): p is string => !!p);
+  if (photos.length) await deletePhotos(supabase, photos);
+  revalidatePath("/", "layout"); // Lists, Prices and Spending
+  return {};
+}
+
 /** After confirming, when the household doesn't keep receipt photos. */
 export async function removeReceiptPhotos(receiptId: string): Promise<void> {
   const { supabase, receipt } = await myReceipt(receiptId);

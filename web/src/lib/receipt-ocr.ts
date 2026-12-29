@@ -1,6 +1,6 @@
 import "server-only";
 import type { SupabaseClient } from "@supabase/supabase-js";
-import { matchLines } from "@/lib/matching";
+import { matchLines, receiptKey } from "@/lib/matching";
 import { itemKey } from "@/lib/item-names";
 import { mergeDuplicateLines } from "@/lib/receipt-lines";
 import { loadKnownNames, loadKnownStores } from "@/lib/known-names";
@@ -15,7 +15,7 @@ export async function saveOcrResult(supabase: SupabaseClient, receipt: Receipt, 
   // the same product scanned several times → one line with the quantity added up
   const lines = mergeDuplicateLines(ocr.lines);
 
-  const [{ data: items }, { data: aliasRows }, known, stores, { data: storeAliasRows }] = await Promise.all([
+  const [{ data: items }, { data: aliasRows }, known, stores, { data: storeAliasRows }, { data: elsewhere }] = await Promise.all([
     receipt.list_id
       ? supabase.from("list_items").select("id, name").eq("list_id", receipt.list_id)
       : Promise.resolve({ data: [] as { id: string; name: string }[] }),
@@ -23,7 +23,16 @@ export async function saveOcrResult(supabase: SupabaseClient, receipt: Receipt, 
     loadKnownNames(supabase, receipt.household_id),
     loadKnownStores(supabase, receipt.household_id, 50),
     supabase.from("store_aliases").select("receipt_key, store_name").eq("household_id", receipt.household_id),
+    // items on the trip's other receipts
+    receipt.list_id
+      ? supabase.from("receipt_lines").select("matched_item_id, raw_name, receipts!inner(list_id)")
+        .eq("receipts.list_id", receipt.list_id).neq("receipt_id", receipt.id).eq("excluded", false).not("matched_item_id", "is", null)
+      : Promise.resolve({ data: [] as { matched_item_id: string; raw_name: string }[] }),
   ]);
+  const boughtAs = new Map<string, string[]>();
+  for (const l of elsewhere ?? []) {
+    boughtAs.set(l.matched_item_id, [...(boughtAs.get(l.matched_item_id) ?? []), receiptKey(l.raw_name)]);
+  }
   // "JIMART SUPERMARKET SDN BHD" -> a correction made before, a store already used, or tidied
   const store = pickStore(ocr, stores,
     new Map((storeAliasRows ?? []).map((a) => [a.receipt_key as string, a.store_name as string])));
@@ -34,7 +43,7 @@ export async function saveOcrResult(supabase: SupabaseClient, receipt: Receipt, 
   const aka = new Map(known.map((k) => [itemKey(k.name), k.aka]));
   const matches = matchLines({
     lines, aliases, known: known.flatMap((k) => [k.name, ...(k.aka ?? [])]),
-    items: (items ?? []).map((i) => ({ ...i, aka: aka.get(itemKey(i.name)) })),
+    items: (items ?? []).map((i) => ({ ...i, aka: aka.get(itemKey(i.name)), boughtAs: boughtAs.get(i.id) })),
   });
 
   // a re-scan replaces previous lines

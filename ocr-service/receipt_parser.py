@@ -37,6 +37,17 @@ class _Frag:
         return self.y1 - self.y0
 
 
+def _slope(boxes: Sequence[Box]) -> float:
+    """How much the lines of text climb or fall across the photo (0 when it's straight), going by
+    the boxes long enough to tell."""
+    slopes = []
+    for pts, _text, _conf in boxes:
+        (x0, y0), (x1, y1), (_, y2) = pts[0], pts[1], pts[2]
+        if x1 - x0 >= 4 * abs(y2 - y1) > 0:
+            slopes.append((y1 - y0) / (x1 - x0))
+    return median(slopes) if len(slopes) >= 3 else 0.0
+
+
 def group_rows(boxes: Iterable[Box]) -> List[str]:
     """Merge OCR boxes that sit on the same visual line, left to right.
 
@@ -44,12 +55,14 @@ def group_rows(boxes: Iterable[Box]) -> List[str]:
     so we need to stitch them back together by vertical position.
     """
     frags: List[_Frag] = []
+    boxes = [b for b in boxes if (b[1] or "").strip()]
+    slope = _slope(boxes)
     for pts, text, _conf in boxes:
-        text = (text or "").strip()
-        if not text:
-            continue
+        text = text.strip()
         xs = [p[0] for p in pts]
-        ys = [p[1] for p in pts]
+        # as if the photo had been taken straight: a price would otherwise drift to the row below
+        mid = slope * sum(xs) / len(xs)
+        ys = [p[1] - mid for p in pts]
         frags.append(_Frag(min(xs), max(xs), min(ys), max(ys), text))
     if not frags:
         return []
@@ -75,9 +88,11 @@ def group_rows(boxes: Iterable[Box]) -> List[str]:
 # --------------------------------------------------------------------------
 
 MONEY = r"-?\d{1,5}[.,]\d{2}"
-# price at end of line, optionally followed by a tax code (S, Z, SR, T, *, ...)
+# printed after a price: a tax code (S, Z, SR, T, *) or Econsave's "^"
+_TAX_CODE = r"[A-Z*^~'\"]{1,2}"
+# price at end of line, optionally followed by a tax code
 _TRAILING_PRICE = re.compile(
-    rf"^(?P<body>.*?)\s*(?:RM\s*)?(?P<price>{MONEY})\s*(?P<neg>-)?\s*(?:[A-Z*]{{1,2}})?\s*$",
+    rf"^(?P<body>.*?)\s*(?:RM\s*)?(?P<price>{MONEY})\s*(?P<neg>-)?\s*(?:{_TAX_CODE})?\s*$",
     re.IGNORECASE,
 )
 # "2 X 3.49", "2 @ 3.49", "2x RM3.49", "0.532 KG X 12.90", and OCR's stray dot: "3.@ 0.95"
@@ -86,6 +101,15 @@ _QTY = re.compile(
     re.IGNORECASE,
 )
 _BARCODE = re.compile(r"\b\d{8,14}\b")
+# Econsave prints two rows per item, the name under its code: "ITEM # 9551234567890  1  12.50 ^"
+# then "BERAS WANGI 5KG". The lone "1" is often missed, and on a tilted photo the price can land on
+# the name's row instead.
+_ITEM_CODE_ROW = re.compile(
+    rf"^\W*(?:[I1L|]\s?)?TEM\s*[#*]?\s*[0-9OQDIlSB]{{5,14}}(?![0-9])\s*(?:(?P<qty>-?\d{{1,3}})(?=\s|$))?\s*(?:(?P<price>{MONEY})\s*(?P<neg>-)?\s*(?:{_TAX_CODE})?)?\s*$",
+    re.IGNORECASE,
+)
+# the end of the items: never the name of the item above it
+_SUMMARY_ROW = re.compile(r"^\W*(?:sub[\s-]*total|(?:grand|net)\s+total|total\b|jumlah|rounding|round\s+adj|pelarasan|payment|bayaran)", re.IGNORECASE)
 
 _SKIP_WORDS = [
     "subtotal", "sub total", "sub-total", "total", "jumlah", "cash", "tunai",
@@ -93,7 +117,7 @@ _SKIP_WORDS = [
     "service tax", "cukai", "tax", "tender", "visa", "master", "mastercard",
     "debit", "credit", "card", "kad", "e-wallet", "ewallet", "tng", "touch n go",
     "grabpay", "boost", "shopeepay", "duitnow", "balance", "amount due",
-    "amt due", "paid", "bayar", "item count", "no of item", "qty total",
+    "amt due", "paid", "payment", "bayar", "item count", "no of item", "qty total",
     "total qty", "bilangan", "savings", "you saved", "jimat", "points",
     "mata ganjaran", "member", "invoice", "receipt", "resit", "cashier",
     "juruwang", "terminal", "pos ", "tel", "fax", "gst id", "sst id",
@@ -171,7 +195,7 @@ def _clean_name(name: str) -> str:
     name = re.sub(r"^\s*\d{1,3}\s+(?=[A-Za-z])", "", name)  # leading line number
     name = _DIGIT_IN_WORD.sub(lambda m: _DIGIT_AS_LETTER[m.group(0)], name)
     name = re.sub(r"[A-Za-z]+", lambda m: _fix_w(m.group(0)), name)
-    name = re.sub(r"\s+", " ", name).strip(" -:.*")
+    name = re.sub(r"\s+", " ", name).strip(" -:.*").rstrip(" (")  # cut off by the printer: "MILK 3 BIB 6("
     return name
 
 
@@ -311,12 +335,54 @@ def parse_rows(rows: List[str]) -> ParsedReceipt:
 
     pending_qty: Optional[Tuple[float, float, Optional[str]]] = None  # qty line seen before its item
     pending_name: Optional[str] = None  # name line seen before its price line
+    # "ITEM # code" row seen: (quantity, price if it was on that row). Its name is on the next row
+    pending_item: Optional[Tuple[float, Optional[float]]] = None
     reached_total = False
+
+    def add_item(name: str, qty: float, price: float) -> None:
+        # it has a product code, so only a minus makes it a discount ("SEEDLESS GRAPES" isn't one)
+        unit_price = round(price / qty, 2) if qty > 1 and price > 0 else None
+        out.lines.append(ReceiptLine(name, qty, unit_price, price, price < 0))
+
+    def item_without_name() -> None:
+        """The row under an item's code couldn't be read: keep the item so its money isn't lost."""
+        nonlocal pending_item
+        if pending_item and pending_item[1] is not None:
+            add_item(UNREADABLE, pending_item[0], pending_item[1])
+        pending_item = None
 
     for row in rows:
         text = row.strip()
         if not text:
             continue
+
+        if not reached_total:
+            im = _ITEM_CODE_ROW.match(text)
+            if im or _SUMMARY_ROW.match(text):
+                item_without_name()
+            if im:
+                price = _money(im.group("price")) if im.group("price") else None
+                if price is not None and im.group("neg"):
+                    price = -abs(price)
+                pending_item = (float(abs(int(im.group("qty") or 1)) or 1), price)
+                pending_name = pending_qty = None
+                continue
+            if pending_item:
+                # a name whatever words are in it: "MASTER FOODS CAYENNE" isn't a card payment
+                qty, price = pending_item
+                pm = _TRAILING_PRICE.match(text)
+                if pm:
+                    text = pm.group("body")
+                    if price is None:
+                        price = _money(pm.group("price"))
+                        text = re.sub(r"\s1$", "", text)  # the quantity came down with the price
+                name = _clean_name(text)
+                if price is not None:
+                    add_item(name if re.search(r"[A-Za-z]{2,}", name) else UNREADABLE, qty, price)
+                    pending_item = None
+                elif re.search(r"[A-Za-z]{2,}", name):
+                    pending_item, pending_name = None, name  # its price may still be on the next row
+                continue
 
         tm = _TOTAL_RE.search(text)
         if tm:
@@ -343,7 +409,7 @@ def parse_rows(rows: List[str]) -> ParsedReceipt:
             unit_price = _money(qm.group("unit_price"))
             qty, unit_price, unit = _weighed(qty, qm.group("unit"), unit_price)
             tail = text[qm.end():]
-            tail_price = re.search(rf"({MONEY})\s*-?\s*[A-Z*]{{0,2}}\s*$", tail, re.IGNORECASE)
+            tail_price = re.search(rf"({MONEY})\s*-?\s*(?:{_TAX_CODE})?\s*$", tail, re.IGNORECASE)
             if not re.search(r"[A-Za-z]{2,}", before.replace("RM", "")):
                 total = _money(tail_price.group(1)) if tail_price else round(qty * unit_price, 2)
                 if pending_name:
@@ -433,6 +499,55 @@ def _overlap(a: List[str], b: List[str]) -> int:
     return 0
 
 
+def split_receipts(parts: List[List[str]]) -> List[List[List[str]]]:
+    """The photos of each receipt. They're meant to be parts of one long receipt, but people also
+    add a second receipt this way (one trip paid in two goes). Nothing is sold after the TOTAL, so
+    items on the next photo that don't overlap with this one are another receipt's, unless it ends
+    in the same total (the bottom photographed twice)."""
+    receipts: List[List[List[str]]] = []
+    for part in parts:
+        if receipts:
+            before = join_parts(receipts[-1])
+            done, new = parse_rows(before), parse_rows(part)
+            if done.total is not None and done.lines and new.lines and new.total != done.total \
+                    and not _best_overlap(before, part)[0]:
+                receipts.append([part])
+                continue
+            receipts[-1].append(part)
+        else:
+            receipts.append([part])
+    return receipts
+
+
+def parse_parts(parts: List[List[str]]) -> ParsedReceipt:
+    """Read photos as one receipt. If they turn out to be several, their items and totals are added up."""
+    read = [parse_rows(join_parts(p)) for p in split_receipts(parts)]
+    if not read:
+        return ParsedReceipt()
+    out = read[0]
+    for more in read[1:]:
+        out.lines += more.lines
+        out.raw_text += "\n" + more.raw_text
+        out.purchased_at = out.purchased_at or more.purchased_at
+        out.store_name = out.store_name or more.store_name
+        # one total missing: the sum would look right but be too low, so say there's none
+        out.total = round(out.total + more.total, 2) if out.total is not None and more.total is not None else None
+    return out
+
+
+def _best_overlap(rows: List[str], part: List[str]) -> Tuple[int, int, int]:
+    """(lines both show, lines dropped from the end of rows, lines dropped from the start of part)"""
+    best = (0, 0, 0)
+    for cut_a in (0, 1):
+        for cut_b in (0, 1):
+            if cut_a >= len(rows) or cut_b >= len(part):
+                continue
+            k = _overlap(rows[: len(rows) - cut_a], part[cut_b:])
+            if k > best[0]:
+                best = (k, cut_a, cut_b)
+    return best
+
+
 def join_parts(parts: List[List[str]]) -> List[str]:
     """Rows of a long receipt photographed in parts (top to bottom), as one receipt: the lines
     both photos show where they overlap are kept once. A line cut in half at a photo's edge may be
@@ -442,15 +557,7 @@ def join_parts(parts: List[List[str]]) -> List[str]:
         if not rows:
             rows = list(part)
             continue
-        best = (0, 0, 0)  # (overlap, lines dropped from the end of rows, from the start of part)
-        for cut_a in (0, 1):
-            for cut_b in (0, 1):
-                if cut_a >= len(rows) or cut_b >= len(part):
-                    continue
-                k = _overlap(rows[: len(rows) - cut_a], part[cut_b:])
-                if k > best[0]:
-                    best = (k, cut_a, cut_b)
-        k, cut_a, cut_b = best
+        k, cut_a, cut_b = _best_overlap(rows, part)
         if k:
             rows = rows[: len(rows) - cut_a] + part[cut_b + k:]
         else:

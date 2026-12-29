@@ -7,7 +7,7 @@ const r = { id: "0b5c1d2e-aaaa-bbbb-cccc-1234567890ab", list_id: "11111111-2222-
 let m = receiptMessage(r, { ok: true, lines: 15 }, "Weekly groceries");
 assert.equal(m.title, "Receipt ready to review");
 assert.match(m.body, /^Weekly groceries · Lotus's · 15 items · RM\s?82\.49$/);
-assert.equal(m.url, "/lists/11111111-2222-3333-4444-555555555555/receipt");
+assert.equal(m.url, `/lists/11111111-2222-3333-4444-555555555555/receipt?r=${r.id}`); // the trip may have several
 assert.equal(m.tag, `receipt-${r.id}`);
 
 // missing pieces are left out, singular item

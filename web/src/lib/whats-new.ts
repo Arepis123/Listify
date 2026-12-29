@@ -17,6 +17,14 @@ export interface Update {
 
 export const UPDATES: Update[] = [
   {
+    date: "2026-12-30",
+    summary: "Two receipts for one trip",
+    items: [
+      { title: "Two receipts for one trip", text: "Paid in two goes? Add both, and the trip adds them up.", howTo: "two-receipts" },
+      { title: "Better reading", text: "Econsave receipts are read properly, and so are photos taken at a slant.", howTo: "good-photo" },
+    ],
+  },
+  {
     date: "2026-12-29",
     summary: "Monthly budget, notes and more",
     items: [

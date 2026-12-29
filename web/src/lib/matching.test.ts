@@ -48,6 +48,16 @@ console.log("matching ok", r.map((x) => `${x.item_name}:${x.match_score}`).join(
   console.log("name guess ok");
 }
 
+// two receipts for one trip: what the first one already has is only matched again by the same product
+const second = matchLines({
+  lines: [{ raw_name: "GOODDAY CHOC MILK 1L", is_discount: false }, { raw_name: "MILO 1KG", is_discount: false }, { raw_name: "ROTI", is_discount: false }],
+  items: [
+    { id: "milk", name: "Milk", boughtAs: [receiptKey("DUTCH LADY FULL CRM 1L")] },
+    { id: "choc", name: "Milo", boughtAs: [receiptKey("MILO  1KG")] }, { id: "bread", name: "Bread", boughtAs: [] },
+  ], aliases: new Map(),
+});
+assert.deepEqual(second.map((m) => m.matched_item_id), [null, "choc", "bread"]);
+
 // a receipt that prints the old name still finds the item it was merged into
 const merged = matchLines({
   lines: [{ raw_name: "AYDAN GOLD 900G", is_discount: false }, { raw_name: "ROTI", is_discount: false }],

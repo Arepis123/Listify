@@ -24,7 +24,7 @@ const NEW_LIST = "__new__";
  * needed. They leave the trip, which keeps only what was bought. Shown after confirming a receipt
  * and from a past trip. Mount it to open it; `onClose` is "Not now" (or Esc, or a tap outside).
  */
-export function UnboughtDialog({ householdId, listId, items, onClose, onMoved, closeLabel = "Not now" }: {
+export function UnboughtDialog({ householdId, listId, items, onClose, onMoved, onAnotherReceipt, closeLabel = "Not now" }: {
   householdId: string;
   /** the trip the items are on */
   listId: string;
@@ -32,6 +32,8 @@ export function UnboughtDialog({ householdId, listId, items, onClose, onMoved, c
   onClose: () => void;
   /** moved: the list they're on now */
   onMoved: (listId: string) => void;
+  /** the trip has a receipt that isn't scanned yet: these may be on it */
+  onAnotherReceipt?: () => void;
   closeLabel?: string;
 }) {
   const [picked, setPicked] = useState(() => new Set(items.map((i) => i.id)));
@@ -102,6 +104,11 @@ export function UnboughtDialog({ householdId, listId, items, onClose, onMoved, c
           <DialogDescription>
             Move {items.length === 1 ? "it" : "them"} to a list for next time? This trip keeps what you bought.
           </DialogDescription>
+          {onAnotherReceipt && (
+            <Button variant="link" className="h-auto w-fit justify-start p-0 text-left whitespace-normal underline" disabled={moving} onClick={onAnotherReceipt}>
+              On another receipt? Add that one first
+            </Button>
+          )}
         </DialogHeader>
         <ul className="bg-card max-h-[40vh] divide-y overflow-y-auto rounded-xl border">
           {items.map((i) => {

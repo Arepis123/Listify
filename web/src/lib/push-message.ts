@@ -21,7 +21,7 @@ export function receiptMessage(
   outcome: { ok: true; lines: number } | { ok: false },
   listTitle: string | null,
 ): PushMessage {
-  const url = r.list_id ? `/lists/${r.list_id}/receipt` : "/";
+  const url = r.list_id ? `/lists/${r.list_id}/receipt?r=${r.id}` : "/";
   const tag = `receipt-${r.id}`;
   if (!outcome.ok) {
     return {

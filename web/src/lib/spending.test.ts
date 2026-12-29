@@ -1,7 +1,7 @@
 // Run: npx tsx src/lib/spending.test.ts
 import assert from "node:assert/strict";
 import {
-  ADJUSTMENT, UNKNOWN_STORE, addMonths, fromExpense, isMonth, localDate, monthlyTotals, summariseMonth, type SpendLine, type SpendReceipt,
+  ADJUSTMENT, UNKNOWN_STORE, addMonths, fromExpense, isMonth, localDate, monthlyTotals, receiptRows, summariseMonth, type SpendLine, type SpendReceipt,
 } from "./spending";
 
 const line = (name: string, line_total: number, category_id: string | null, extra: Partial<SpendLine> = {}): SpendLine =>
@@ -67,6 +67,19 @@ assert.deepEqual(summariseMonth(receipts, "2026-10", cats, "Other").categories, 
   const s = summariseMonth([e, loose], "2026-12", cats, "No category");
   assert.deepEqual(s.categories.map((c) => [c.name, c.amount]), [["Meat & Seafood", 35], ["No category", 5.5]]); // no adjustment row
   assert.deepEqual(s.stores.map((x) => x.name), ["Pasar malam", "Kedai"]);
+}
+
+// a trip with two receipts is one row; another day, store or trip isn't
+{
+  const row = (id: string, list_id: string | null, total: number, date = "2026-12-29", store = "Econsave") =>
+    receipt(id, { list_id, total, purchased_at: date, store_name: store });
+  const s = summariseMonth([row("1", "t", 100.1), row("2", "t", 77.35), row("3", "t", 5, "2026-12-28"),
+    row("4", "t", 6, "2026-12-29", "Lotus's"), row("5", "u", 7), row("6", null, 8), row("7", null, 9)], "2026-12", cats, "Other");
+  const rows = receiptRows(s.receipts);
+  assert.deepEqual(rows.map((r) => [r.id, r.amount, r.count]).sort(), [
+    ["1", 177.45, 2], ["3", 5, 1], ["4", 6, 1], ["5", 7, 1], ["6", 8, 1], ["7", 9, 1]]);
+  assert.equal(rows.reduce((n, r) => n + r.amount, 0).toFixed(2), s.total.toFixed(2));
+  assert.equal(s.receipts.find((r) => r.id === "1")!.amount, 100.1); // the month's own rows are untouched
 }
 
 console.log("spending tests passed");

@@ -79,6 +79,12 @@ order) use the default order. Categories themselves are shared by all stores.
 lines. The reader reads each photo, joins the lines (the overlap is kept once) and reads them as
 one receipt. Each part costs one more pass on the free server, so it takes a little longer.
 
+**Two receipts for one trip?** (Paid in two goes, or at two counters.) Add another receipt: each is
+its own row in `receipts`, read, checked against its own total and confirmed on its own. The trip's
+prices are worked out from all its confirmed receipts (`update_trip_from_receipts`), so an item on
+two receipts gets both amounts, and confirming, correcting or removing one leaves the others alone.
+Two receipts sent as parts of one by mistake are told apart by their totals and added up.
+
 **Sold by weight?** Loose produce, meat and fish are priced per kg. When the receipt prints the
 weight (`0.385 KG X 5.99`) it's read automatically; when it only prints the total, type the
 weight from the price sticker on the review screen (`0.385` or `385g`). Once an item has been
@@ -190,6 +196,7 @@ cd ocr-service && python3 test_parser.py     # receipt parsing
 cd web && npx tsx src/lib/matching.test.ts   # receipt ↔ list matching
 cd web && npx tsx src/lib/categories.test.ts # item → aisle guesses
 cd web && npx tsx src/lib/receipt-lines.test.ts # duplicate scans merged
+cd web && npx tsx src/lib/trip-receipts.test.ts # a trip with several receipts
 cd web && npx tsx src/lib/spending.test.ts   # monthly / category totals
 cd web && npx tsx src/lib/budget.test.ts     # which budget applies, 80% / 100%
 cd web && npx tsx src/lib/estimate.test.ts   # what a list will cost

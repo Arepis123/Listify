@@ -23,7 +23,7 @@ export default async function ListPage(props: PageProps<"/lists/[id]">) {
     await Promise.all([
       supabase.from("lists").select("*").eq("id", id).maybeSingle(),
       supabase.from("list_items").select("*").eq("list_id", id).order("position").order("created_at"),
-      supabase.from("receipts").select("*").eq("list_id", id).order("created_at", { ascending: false }).limit(1),
+      supabase.from("receipts").select("status, storage_path").eq("list_id", id),
       supabase
         .from("list_items")
         .select("name, category_id")
@@ -58,7 +58,7 @@ export default async function ListPage(props: PageProps<"/lists/[id]">) {
     <ListView
       initialList={list as List}
       initialItems={(items ?? []) as ListItem[]}
-      receipt={(receipts?.[0] ?? null) as Receipt | null}
+      receipts={(receipts ?? []) as Pick<Receipt, "status" | "storage_path">[]}
       known={known}
       stores={await knownStores}
       knownCategories={knownCategories}

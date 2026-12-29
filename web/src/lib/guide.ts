@@ -198,7 +198,17 @@ export const GUIDE: Topic[] = [
           "Tap **Add next part** and take the part below, repeating the last few lines of the photo before.",
           "Go on to the bottom, up to 4 photos, then tap **Read receipt**.",
         ],
-        tip: "The lines that appear twice are only counted once.",
+        tip: "The lines that appear twice are only counted once. This is for one long receipt: if you have two, see “Add two receipts for one trip”.",
+      },
+      {
+        id: "two-receipts", title: "Add two receipts for one trip", link: LISTS,
+        words: "second another separate split several more paid twice combine dua resit asing berasingan gabung bayar",
+        steps: [
+          "Take the photo of the first receipt, then tap **Add another receipt** and take the other one.",
+          "Send them together. Each one is read on its own, and has its own tab.",
+          "Check a receipt and tap **Confirm & save prices**. Listify then opens the next one.",
+        ],
+        tip: "Found another one later? Open the trip, tap {more}, then **Add another receipt**. The trip and Spending add them all up.",
       },
       {
         id: "no-list", title: "Scan without a list", link: { href: "/scan", label: "Scan a receipt" }, words: "bought without list tanpa senarai terus",

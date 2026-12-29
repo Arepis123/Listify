@@ -25,9 +25,10 @@ for (const { at, text } of lines) {
   assert.doesNotMatch(text, /\p{Extended_Pictographic}/u, at);
 }
 
-// every **label** is written that way somewhere in the app (not counting the guide and the tour)
+// every **label** is written that way somewhere in the app (not counting the guide and the tour).
+// The trip's receipt button gets its text from lib/trip-receipts.ts
 const files = readdirSync(SRC, { recursive: true, encoding: "utf8" })
-  .filter((f) => f.endsWith(".tsx") && !f.includes("settings/guide") && !f.startsWith("app/welcome"));
+  .filter((f) => (f.endsWith(".tsx") || f === "lib/trip-receipts.ts") && !f.includes("settings/guide") && !f.startsWith("app/welcome"));
 const app = files.map((f) => readFileSync(join(SRC, f), "utf8")).join("\n").replace(/&apos;/g, "'").replace(/&amp;/g, "&");
 const PHONE = new Set(["Add to Home Screen"]); // the phone's own wording
 const labels = new Set(lines.flatMap(({ text }) => [...text.matchAll(/\*\*(.+?)\*\*/g)].map((m) => m[1])));
@@ -66,6 +67,9 @@ const first = (q: string) => searchGuide(q)[0]?.howTo.id;
 assert.equal(first("budget"), "budget");
 assert.equal(first("bajet"), "budget");
 assert.equal(first("long receipts"), "long-receipt");
+assert.equal(first("two receipts"), "two-receipts");
+assert.equal(first("dua resit"), "two-receipts");
+assert.equal(first("separate receipt"), "two-receipts");
 assert.equal(first("how do I invite my family?"), "invite");
 assert.equal(first("macam mana imbas resit"), "scan");
 assert.equal(first("whatsapp"), "paste-list");

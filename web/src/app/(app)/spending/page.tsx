@@ -3,7 +3,7 @@ import { AlertTriangle, ChartColumn, ChevronDown, ChevronLeft, ChevronRight, Han
 import { requireHousehold } from "@/lib/household";
 import { money, moneyShort, shortDate } from "@/lib/format";
 import { UNCATEGORISED } from "@/lib/categories";
-import { ADJUSTMENT, type Group, addMonths, isMonth, localDate, monthLabel, monthlyTotals, summariseMonth } from "@/lib/spending";
+import { ADJUSTMENT, type Group, addMonths, isMonth, localDate, monthLabel, monthlyTotals, receiptRows, summariseMonth } from "@/lib/spending";
 import { loadBudgets, loadSpending } from "@/lib/spending-data";
 import { budgetFor, budgetLeft, budgetState, daysLeftText, usualSpend } from "@/lib/budget";
 import { cn } from "@/lib/utils";
@@ -110,7 +110,7 @@ export default async function SpendingPage(props: PageProps<"/spending">) {
               {manual ? "Receipts & other spending" : "Receipts"}
             </h2>
             <ul className="bg-card divide-y overflow-hidden rounded-xl border">
-              {summary.receipts.map((r) => {
+              {receiptRows(summary.receipts).map((r) => {
                 const body = (
                   <>
                     {r.manual ? <HandCoins className="text-muted-foreground size-4 shrink-0" />
@@ -118,7 +118,7 @@ export default async function SpendingPage(props: PageProps<"/spending">) {
                     <div className="min-w-0 flex-1">
                       <p className="truncate font-medium">{r.store}</p>
                       <p className="text-muted-foreground truncate text-sm">
-                        {shortDate(r.date)}{r.manual ? " · No receipt" : r.lists?.title ? ` · ${r.lists.title}` : ""}
+                        {shortDate(r.date)}{r.manual ? " · No receipt" : ""}{r.count > 1 ? ` · ${r.count} receipts` : ""}{r.lists?.title ? ` · ${r.lists.title}` : ""}
                       </p>
                     </div>
                     <span className="font-medium tabular-nums">{money(r.amount)}</span>
@@ -137,7 +137,7 @@ export default async function SpendingPage(props: PageProps<"/spending">) {
                         </button>
                       </ExpenseDialog>
                     ) : r.list_id ? (
-                      <Link href={`/lists/${r.list_id}/receipt`} prefetch={false} className="active:bg-muted flex items-center gap-3 px-4 py-3">
+                      <Link href={`/lists/${r.list_id}/receipt?r=${r.id}`} prefetch={false} className="active:bg-muted flex items-center gap-3 px-4 py-3">
                         {body}
                         <ChevronRight className="text-muted-foreground -mr-1 size-4 shrink-0" />
                       </Link>

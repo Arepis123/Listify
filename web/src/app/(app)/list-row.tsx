@@ -16,16 +16,17 @@ export function ListRow({ list }: { list: ListSummary }) {
   const done = list.list_items.filter((i) => i.checked).length;
   const spent = list.list_items.reduce((s, i) => s + Number(i.line_total ?? 0), 0);
   const st = STATUS[list.status];
+  const ready = list.receipts.some((r) => r.status === "review");
   return (
     // "Receipt ready": straight to the review, that's what there is to do
-    <Link href={list.receipts.some((r) => r.status === "review") ? `/lists/${list.id}/receipt` : `/lists/${list.id}`} className="flex items-center gap-3 px-4 py-3.5 transition-colors active:bg-muted">
+    <Link href={ready ? `/lists/${list.id}/receipt` : `/lists/${list.id}`} className="flex items-center gap-3 px-4 py-3.5 transition-colors active:bg-muted">
       <div className="min-w-0 flex-1">
         <div className="flex items-center gap-2">
           <span className="truncate font-medium">{list.title}</span>
           {list.status !== "done" && <Badge variant={st.variant} className="shrink-0">{st.label}</Badge>}
           {/* background receipt reading: show where it's at without opening the list */}
-          {list.receipts.some((r) => r.status === "processing") && <Badge variant="outline" className="shrink-0">Reading receipt</Badge>}
-          {list.receipts.some((r) => r.status === "review") && <Badge className="shrink-0">Receipt ready</Badge>}
+          {ready ? <Badge className="shrink-0">Receipt ready</Badge>
+            : list.receipts.some((r) => r.status === "processing") && <Badge variant="outline" className="shrink-0">Reading receipt</Badge>}
         </div>
         <p className="text-muted-foreground mt-0.5 text-sm">
           {list.status === "done"

@@ -1,5 +1,5 @@
 """Run: python -m pytest  (or simply: python test_parser.py)"""
-from receipt_parser import group_rows, join_parts, parse_rows
+from receipt_parser import UNREADABLE, group_rows, join_parts, parse_parts, parse_rows, split_receipts
 
 
 def _box(x0, y0, x1, y1, text):
@@ -14,6 +14,17 @@ def test_group_rows_joins_name_and_price():
         _box(300, 131, 360, 149, "4.20"),
     ]
     assert group_rows(boxes) == ["MILO 1KG 6.98", "ROTI GARDENIA 4.20"]
+
+
+def test_rows_of_a_tilted_photo():
+    rows = [("GARDENIA ORIGINAL", "4.20"), ("TELUR GRED A 30S", "14.50"), ("MILO 1KG REFILL", "22.90"), ("TOTAL", "41.60")]
+    for slope in (0, 0.07, -0.07):  # 4 degrees either way: 35 px across the receipt, rows are 30 px apart
+        def tilted(x0, y0, x1, y1, text):
+            y = lambda x, y: y + slope * x
+            return ([[x0, y(x0, y0)], [x1, y(x1, y0)], [x1, y(x1, y1)], [x0, y(x0, y1)]], text, 0.9)
+        boxes = [b for i, (n, p) in enumerate(rows) for b in
+                 (tilted(0, i * 30, 200, i * 30 + 20, n), tilted(500, i * 30, 560, i * 30 + 20, p))]
+        assert group_rows(boxes) == [" ".join(x) for x in rows], (slope, group_rows(boxes))
 
 
 def test_typical_supermarket_receipt():
@@ -220,6 +231,72 @@ def test_long_receipt_in_two_overlapping_photos():
     assert join_parts([["A 2.90", "1 X 2.90"], ["1 X 2.90", "B 3.10"]]) == ["A 2.90", "1 X 2.90", "1 X 2.90", "B 3.10"]
     # three parts
     assert join_parts([whole[:5], whole[3:9], whole[7:]]) == whole
+
+
+ECONSAVE_1 = [
+    "ECONSAVE", "ECONSAVE CASH & CARRY (XX) SDN.", "BHD.", "Date : 14/11/2026 10:02",
+    "Description Qty Amt(RM)",
+    "ITEM # 9551000000017 1 31.90 ^", "BERAS WANGI 5KG(",
+    "ITEM # 9551000000024 6.40", "ROTI PUTIH",  # the lone 1 wasn't read
+    "ITEM #078000000031 2 9.80^", "KICAP MANIS 340G",
+    "ITEM # 93000048", "MASTER FOODS PAPRIKA 11.20",  # tilted: the price is on the name's row
+    "ITEM # 2000050000000 1 8.75", "SEEDLESS GRAPES",
+    "TOTAL : 68.05", "Payment :-", "MASTER 68.05", "CARD NO.: 000000XXXXXX0000 68.05",
+]
+ECONSAVE_2 = [
+    "ECONSAVE CASH & CARRY (XX) SDN.", "BHD.", "Date 14/11/2026 10:04", "Description Qty Amt(RM)",
+    "ITEM # 9551000000062 1 12.30^", "SOS CILI 500G",
+    "ITEM # 2000070000000 1 18.41", "AYAM SEGAR",
+    "SUBTOTAL : 30.71", "ROUNDING ADJ : -0.01", "TOTAL : 30.70", "Payment :-", "VISA 30.70",
+]
+
+
+def test_name_under_the_item_code():
+    r = parse_rows(ECONSAVE_1)
+    assert [(l.raw_name, l.quantity, l.unit_price, l.line_total, l.is_discount) for l in r.lines] == [
+        ("BERAS WANGI 5KG", 1, None, 31.90, False), ("ROTI PUTIH", 1, None, 6.40, False),
+        ("KICAP MANIS 340G", 2, 4.90, 9.80, False), ("MASTER FOODS PAPRIKA", 1, None, 11.20, False),
+        ("SEEDLESS GRAPES", 1, None, 8.75, False),
+    ], r.lines
+    assert (r.store_name, r.purchased_at, r.total) == ("ECONSAVE", "2026-11-14", 68.05)
+
+    # names that couldn't be read: the money is kept, and nothing else becomes the name
+    r = parse_rows(["ITEM # 9551000000017 1 5.00", "ITEM # 9551000000024 1 6.00", "GULA 1KG",
+                    "ITEM # 9551000000031 1 7.00", "SUBTOTAL : 18.00", "TOTAL : 18.00"])
+    assert [(l.raw_name, l.line_total) for l in r.lines] == [(UNREADABLE, 5), ("GULA 1KG", 6), (UNREADABLE, 7)], r.lines
+    assert r.total == 18
+
+    # tilted further: quantity and price both on the name's row; or on a row of their own
+    r = parse_rows(["ITEM # 9551000000017", "GULA 1KG 1 2.85", "ITEM # 9551000000024", "TELUR", "12.60", "TOTAL 15.45"])
+    assert [(l.raw_name, l.quantity, l.line_total) for l in r.lines] == [("GULA 1KG", 1, 2.85), ("TELUR", 1, 12.60)], r.lines
+
+    # a letter missed
+    r = parse_rows(["TEM # 9551000000017 5.90^", "GULA 1KG", "TOTAL 5.90"])
+    assert [(l.raw_name, l.line_total) for l in r.lines] == [("GULA 1KG", 5.90)], r.lines
+
+    # returned item
+    r = parse_rows(["ITEM # 9551000000017 -1 -5.00", "GULA 1KG", "TOTAL 0.00"])
+    assert [(l.quantity, l.line_total, l.is_discount) for l in r.lines] == [(1, -5, True)], r.lines
+
+
+def test_two_receipts_sent_as_parts_are_added_up():
+    r = parse_parts([ECONSAVE_1, ECONSAVE_2])
+    assert r.total == 98.75 and len(r.lines) == 7, r
+    assert abs(sum(l.line_total for l in r.lines) - r.total) < 0.02
+    assert (r.store_name, r.purchased_at) == ("ECONSAVE", "2026-11-14")
+    # the second one in two photos itself; and three receipts
+    assert [len(x) for x in split_receipts([ECONSAVE_1, ECONSAVE_2[:6], ECONSAVE_2[4:]])] == [1, 2]
+    assert parse_parts([ECONSAVE_1, ECONSAVE_2[:6], ECONSAVE_2[4:]]).total == 98.75
+    assert len(split_receipts([ECONSAVE_1, ECONSAVE_2, ["KEDAI ALI", "GULA 2.85", "TOTAL 2.85"]])) == 3
+
+    # still one receipt: parts with and without an overlap, only the footer on the second photo,
+    # and the bottom photographed twice
+    one = lambda *parts: len(split_receipts(list(parts))) == 1
+    assert one(ECONSAVE_1[:9], ECONSAVE_1[7:]) and parse_parts([ECONSAVE_1[:9], ECONSAVE_1[7:]]).total == 68.05
+    assert one(ECONSAVE_1[:9], ECONSAVE_1[9:])
+    assert one(ECONSAVE_1, ["Payment :-", "MASTER 68.05", "THANK YOU"])
+    assert one(ECONSAVE_1, ["R0TI PUTlH", "SEEDLES GRAPE", "ITEM # 2000050000000 1 8.75", "GRAPES", "TOTAL : 68.05"])
+    assert parse_parts([ECONSAVE_1]).total == 68.05
 
 
 if __name__ == "__main__":

@@ -9,7 +9,7 @@ import { money, qty as fmtQty } from "@/lib/format";
 import type { Category, List, ListItem, Receipt } from "@/lib/types";
 import { UNCATEGORISED, guessCategoryFor } from "@/lib/categories";
 import { deleteList, duplicateList } from "../../../actions";
-import { Check, ChevronLeft, ClipboardPaste, CloudOff, Copy, MoreHorizontal, Pencil, RotateCcw, Store, Trash2 } from "lucide-react";
+import { Check, ChevronLeft, ClipboardPaste, CloudOff, Copy, MoreHorizontal, Pencil, Receipt as ReceiptIcon, RotateCcw, Store, Trash2 } from "lucide-react";
 import {
   Dialog, DialogClose, DialogContent, DialogFooter, DialogHeader, DialogTitle,
 } from "@/components/ui/dialog";
@@ -25,6 +25,7 @@ import { cn } from "@/lib/utils";
 import type { ListSize } from "@/lib/list-size";
 import { keepOcrAwake, pingOcr } from "@/lib/ocr-wake";
 import { type Known, currentName, itemKey } from "@/lib/item-names";
+import { isScanned, isWaiting, receiptButton } from "@/lib/trip-receipts";
 import { type Entry, NOTE_MAX, type PastedItem, foldInto, parseEntry } from "@/lib/entry";
 import { AddItemField } from "./add-item-field";
 import { ItemRow } from "./item-row";
@@ -50,7 +51,8 @@ import { restrictToVerticalAxis } from "@dnd-kit/modifiers";
 interface Props {
   initialList: List;
   initialItems: ListItem[];
-  receipt: Receipt | null;
+  /** a trip can have several (paid in two goes) */
+  receipts: Pick<Receipt, "status" | "storage_path">[];
   /** frequently bought names (quick-add chips are switched off for now) */
   /** names the household already uses, most used first (suggested while typing) */
   known: Known[];
@@ -95,7 +97,7 @@ function toRow({ id, list_id, household_id, name, quantity, unit, note, category
 
 interface Section { key: string; title: string; items: ListItem[] }
 
-export function ListView({ initialList, initialItems, receipt, known, stores, knownCategories, categories, userId, memberNames, listSize, prices, budgetLeft }: Props) {
+export function ListView({ initialList, initialItems, receipts, known, stores, knownCategories, categories, userId, memberNames, listSize, prices, budgetLeft }: Props) {
   const supabase = createClient();
   const router = useRouter();
   const [list, setList] = useState(initialList);
@@ -401,9 +403,9 @@ export function ListView({ initialList, initialItems, receipt, known, stores, kn
   const spent = items.reduce((s, i) => s + Number(i.line_total ?? 0), 0);
   // a trip that's already been paid for: back in planning only to fix its items, so it's
   // completed again rather than shopped again
-  const pastTrip = spent > 0 || receipt?.status === "confirmed";
+  const pastTrip = spent > 0 || receipts.some((r) => r.status === "confirmed");
   // a receipt that's been sent but not confirmed yet (a photo is involved, so shopping happened)
-  const receiptWaiting = !!receipt && receipt.status !== "confirmed" && (receipt.status !== "uploaded" || !!receipt.storage_path);
+  const receiptWaiting = receipts.some(isWaiting);
   // a finished trip's unticked items weren't bought: offered for a list for next time. Not while a
   // receipt is waiting: it may still tick some of them, and confirming it asks the same question.
   const unbought = mode === "done" && !receiptWaiting ? items.filter((i) => !i.checked) : [];
@@ -676,6 +678,9 @@ export function ListView({ initialList, initialItems, receipt, known, stores, kn
             {mode !== "planning" && (
               <DropdownMenuItem onSelect={() => setStatus("planning")}><RotateCcw /> Back to planning</DropdownMenuItem>
             )}
+            {mode === "done" && receipts.some(isScanned) && (
+              <DropdownMenuItem onSelect={() => router.push(`/lists/${list.id}/receipt?add=1`)}><ReceiptIcon /> Add another receipt</DropdownMenuItem>
+            )}
             {mode === "done" && (
               // a new plan with what was bought on this trip; this list stays as it is
               <DropdownMenuItem disabled={duplicating} onSelect={() => {
@@ -726,7 +731,7 @@ export function ListView({ initialList, initialItems, receipt, known, stores, kn
           </DialogContent>
         </Dialog>
         <ConfirmDialog open={confirmDelete} onOpenChange={setConfirmDelete}
-          title="Delete this list?" description="Its items, ticks, receipt and the prices from it are removed for everyone in the household."
+          title="Delete this list?" description="Its items, ticks, receipts and the prices from them are removed for everyone in the household."
           onConfirm={() => startTransition(() => deleteList(list.id))} />
         {pasting !== null && (
           <PasteDialog initialText={pasting} known={known} items={items} onAdd={addPasted} onClose={() => setPasting(null)} />
@@ -828,9 +833,7 @@ export function ListView({ initialList, initialItems, receipt, known, stores, kn
             had no way to it from the list. */}
         {mode !== "done" && receiptWaiting && (
           <Link href={`/lists/${list.id}/receipt`} className={cn(buttonVariants({ size: "lg" }), "w-full shadow-lg")}>
-            {receipt!.status === "review" ? "Receipt ready — review it"
-              : receipt!.status === "processing" ? "Reading receipt… (tap to check)"
-              : "Continue receipt"}
+            {receiptButton(receipts)}
           </Link>
         )}
         {mode === "planning" && !receiptWaiting && pastTrip && (
@@ -848,11 +851,7 @@ export function ListView({ initialList, initialItems, receipt, known, stores, kn
         )}
         {mode === "done" && (
           <Link href={`/lists/${list.id}/receipt`} className={cn(buttonVariants({ size: "lg" }), "w-full shadow-lg")}>
-            {!receipt ? "Scan receipt"
-              : receipt.status === "confirmed" ? "View receipt"
-              : receipt.status === "processing" ? "Reading receipt… (tap to check)"
-              : receipt.status === "review" ? "Receipt ready — review it"
-              : "Continue receipt"}
+            {receiptButton(receipts)}
           </Link>
         )}
       </div>

@@ -26,7 +26,7 @@ from PIL import Image, ImageOps
 from pydantic import BaseModel
 from rapidocr_onnxruntime import RapidOCR
 
-from receipt_parser import UNREADABLE, ParsedReceipt, group_rows, join_parts, parse_boxes, parse_rows
+from receipt_parser import UNREADABLE, ParsedReceipt, group_rows, parse_boxes, parse_parts
 
 log = logging.getLogger("listify-ocr")
 logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(message)s")
@@ -179,11 +179,11 @@ def _rows_at(img: Image.Image, side: int) -> list[str]:
 
 def read_parts(imgs: list[Image.Image]) -> tuple[ParsedReceipt, int]:
     """A long receipt in several photos: each is read to lines, the lines are joined (overlap
-    kept once) and read as one receipt. Tries two sizes at most: on a free server every size
+    kept once) and read as one receipt; photos of two receipts are read apart and added up. Tries two sizes at most: on a free server every size
     costs one pass per photo."""
     best: tuple[ParsedReceipt, int] | None = None
     for side in SCAN_SIDES[:2]:
-        parsed = parse_rows(join_parts([_rows_at(img, side) for img in imgs]))
+        parsed = parse_parts([_rows_at(img, side) for img in imgs])
         if best is None or (_gap(parsed), -len(parsed.lines)) < (_gap(best[0]), -len(best[0].lines)):
             best = (parsed, side)
         if parsed.lines and _gap(parsed) <= TOTAL_TOLERANCE:

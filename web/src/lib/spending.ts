@@ -66,6 +66,20 @@ export interface MonthSummary {
   stores: Group[];
 }
 
+type MonthReceipt = MonthSummary["receipts"][number];
+
+/** One row per trip to the store: receipts of the same trip, store and day are shown together. */
+export function receiptRows(receipts: MonthReceipt[]): (MonthReceipt & { count: number })[] {
+  const rows = new Map<string, MonthReceipt & { count: number }>();
+  for (const r of receipts) {
+    const key = r.list_id && !r.manual ? `${r.list_id} ${r.date} ${r.store}` : r.id;
+    const row = rows.get(key);
+    if (row) { row.amount = round(row.amount + r.amount); row.count++; }
+    else rows.set(key, { ...r, count: 1 });
+  }
+  return [...rows.values()];
+}
+
 const TZ = "Asia/Kuala_Lumpur";
 const round = (n: number) => Math.round(n * 100) / 100;
 
