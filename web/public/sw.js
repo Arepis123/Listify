@@ -137,9 +137,11 @@ self.addEventListener("push", (event) => {
       badge: "/icon-192.png",
       data: { url },
     });
-    // ...but if this receipt is already on screen (it updates by itself), take it away again
+    // ...but if this receipt or list is already on screen (they update by themselves), take it
+    // away again. Spending may be showing another month or household, so that one stays.
+    const path = new URL(url, self.location.origin).pathname;
     const open = await self.clients.matchAll({ type: "window", includeUncontrolled: true });
-    if (open.some((c) => c.visibilityState === "visible" && new URL(c.url).pathname === url)) {
+    if (path !== "/spending" && open.some((c) => c.visibilityState === "visible" && new URL(c.url).pathname === path)) {
       for (const n of await self.registration.getNotifications({ tag: msg.tag })) n.close();
     }
   })());

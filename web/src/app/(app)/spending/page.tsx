@@ -6,12 +6,15 @@ import { UNCATEGORISED } from "@/lib/categories";
 import { ADJUSTMENT, type Group, addMonths, isMonth, localDate, monthLabel, monthlyTotals, receiptRows, summariseMonth } from "@/lib/spending";
 import { loadBudgets, loadSpending } from "@/lib/spending-data";
 import { budgetFor, budgetLeft, budgetState, daysLeftText, usualSpend } from "@/lib/budget";
+import { hasSeenMonth, noteMonth } from "@/lib/month-note";
 import { cn } from "@/lib/utils";
 import { Button, buttonVariants } from "@/components/ui/button";
 import { Collapsible, CollapsibleContent, CollapsibleTrigger } from "@/components/ui/collapsible";
 import { Empty, EmptyDescription, EmptyHeader, EmptyMedia, EmptyTitle } from "@/components/ui/empty";
 import { BudgetDialog } from "./budget-dialog";
 import { ExpenseDialog } from "./expense-dialog";
+import { MonthSeen } from "../month-note";
+import { OpenHousehold } from "./open-household";
 
 const TREND_MONTHS = 6;
 /** height of the chart's plot (h-24) and of the selected month's amount above its bar */
@@ -19,17 +22,21 @@ const PLOT_PX = 96;
 const LABEL_PX = 24;
 
 export default async function SpendingPage(props: PageProps<"/spending">) {
-  const { m } = (await props.searchParams) as { m?: string };
+  /** h: the household a notification is about */
+  const { m, h } = (await props.searchParams) as { m?: string; h?: string };
   const today = localDate(new Date().toISOString());
   const thisMonth = today.slice(0, 7);
   const month = isMonth(m) && m <= thisMonth ? m : thisMonth;
   const from = addMonths(month, -(TREND_MONTHS - 1));
-  const { supabase, household } = await requireHousehold();
+  const { supabase, household, households } = await requireHousehold();
+  const other = h !== household.id && households.find((x) => x.id === h);
+  if (other) return <OpenHousehold id={other.id} name={other.name} next={`/spending?m=${month}`} />;
 
-  const [receipts, budgets, { data: cats }] = await Promise.all([
+  const [receipts, budgets, { data: cats }, { data: auth }] = await Promise.all([
     loadSpending(supabase, household.id, from),
     loadBudgets(supabase, household.id),
     supabase.from("categories").select("id, name").eq("household_id", household.id).order("position").order("created_at"),
+    supabase.auth.getClaims(),
   ]);
   const categories = (cats ?? []) as { id: string; name: string }[];
   const categoryNames = new Map(categories.map((c) => [c.id, c.name]));
@@ -54,6 +61,8 @@ export default async function SpendingPage(props: PageProps<"/spending">) {
 
   return (
     <main className="px-4 pt-6">
+      {month === noteMonth(today) && summary.total > 0 && !hasSeenMonth(auth?.claims?.user_metadata, month, household.id)
+        && <MonthSeen householdId={household.id} month={month} />}
       <header className="mb-4 flex items-center gap-1">
         <h1 className="flex-1 text-2xl font-semibold tracking-tight">Spending</h1>
         <Link href={`/spending?m=${addMonths(month, -1)}`} aria-label="Previous month"

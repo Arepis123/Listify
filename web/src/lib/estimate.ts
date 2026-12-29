@@ -22,7 +22,8 @@ const UNITS: Record<string, [string, number]> = {
   "": ["", 1], pcs: ["", 1], kg: ["kg", 1], g: ["kg", 0.001], l: ["l", 1], ml: ["l", 0.001], pack: ["pack", 1], pkt: ["pack", 1],
 };
 
-function amountIn(quantity: number | string, unit: string | null): { unit: string; amount: number } {
+/** An amount in the unit it's compared in: 500 g is 0.5 kg. */
+export function amountIn(quantity: number | string, unit: string | null): { unit: string; amount: number } {
   const u = (unit ?? "").trim().toLowerCase();
   const [base, factor] = UNITS[u] ?? [u, 1];
   return { unit: base, amount: Number(quantity) * factor };

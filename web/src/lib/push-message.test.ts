@@ -1,6 +1,8 @@
 // Run: npx tsx src/lib/push-message.test.ts
 import assert from "node:assert/strict";
-import { budgetMessage, exportMessage, listMessage, receiptMessage, updateMessage } from "./push-message";
+import {
+  budgetMessage, exportMessage, listMessage, monthSummaryMessage, receiptMessage, shopMessage, updateMessage,
+} from "./push-message";
 
 const r = { id: "0b5c1d2e-aaaa-bbbb-cccc-1234567890ab", list_id: "11111111-2222-3333-4444-555555555555", store_name: "Lotus's", total: 82.49 };
 
@@ -48,7 +50,7 @@ let bm = budgetMessage(H, { ...B, spent: 680 });
 assert.equal(bm.push.title, "Close to December's budget");
 assert.equal(plain(bm.own), "RM 120.00 left of RM 800, 3 days to go.");
 assert.equal(plain(bm.push.body), "Sri Cempaka: RM 120.00 left of RM 800, 3 days to go.");
-assert.equal(bm.push.url, "/spending");
+assert.equal(bm.push.url, `/spending?m=2026-12&h=${H.id}`); // someone in two households lands on the right one
 bm = budgetMessage(H, { ...B, spent: 845.5 });
 assert.equal(bm.push.title, "Over December's budget");
 assert.equal(plain(bm.own), "RM 845.50 spent, RM 45.50 over RM 800.");
@@ -58,5 +60,27 @@ assert.equal(bm.push.title, "December's budget is used up");
 assert.deepEqual(exportMessage({ id: "e1", period: "2026-12" }, "Rumah", true),
   { title: "Your spreadsheet is ready", body: "Rumah · December 2026", url: "/settings/export", tag: "export-e1" });
 assert.equal(exportMessage({ id: "e1", period: "all" }, "Rumah", false).body, "Rumah · Everything. Tap to try again.");
+
+// the morning of a shopping day
+assert.deepEqual(shopMessage({ id: L.id, title: "Weekly groceries", store: "Lotus's", items: 12 }),
+  { title: "Shopping today", body: "Weekly groceries · 12 items · Lotus's", url: `/lists/${L.id}`, tag: `shop-${L.id}` });
+assert.equal(shopMessage({ id: L.id, title: "Kenduri", store: " ", items: 1 }).body, "Kenduri · 1 item");
+assert.equal(shopMessage({ id: L.id, title: "Kenduri", store: null, items: 0 }).body, "Kenduri · nothing on it yet");
+
+// the 1st: last month against the budget, or without one against the month before
+const M = { month: "2026-12", spent: 820, budget: 900, before: 700, top: { name: "Vegetables", amount: 210.4 } };
+let mm = monthSummaryMessage(H, M);
+assert.equal(plain(mm.title), "RM 820.00 spent in December");
+assert.equal(plain(mm.body), "Sri Cempaka: RM 80.00 under the budget of RM 900. Most went on Vegetables: RM 210.40.");
+assert.equal(mm.url, `/spending?m=2026-12&h=${H.id}`);
+mm = monthSummaryMessage(H, { ...M, spent: 912.3 });
+assert.match(plain(mm.body), /RM 12\.30 over the budget of RM 900\./);
+assert.match(plain(monthSummaryMessage(H, { ...M, spent: 900 }).body), /Exactly the budget of RM 900\./);
+mm = monthSummaryMessage({ ...H, name: "" }, { ...M, budget: null, top: null });
+assert.equal(plain(mm.body), "RM 120.00 more than November.");
+assert.equal(plain(monthSummaryMessage(H, { ...M, month: "2027-01", budget: null, before: 900, top: null }).body),
+  "Sri Cempaka: RM 80.00 less than December."); // over New Year
+assert.match(monthSummaryMessage(H, { ...M, budget: null, before: 820, top: null }).body, /The same as November\./);
+assert.match(monthSummaryMessage(H, { ...M, budget: null, before: 0, top: null }).body, /Tap to see where it went\./); // first month
 
 console.log("push message tests passed");

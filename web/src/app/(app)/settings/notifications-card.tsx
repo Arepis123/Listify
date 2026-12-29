@@ -21,7 +21,7 @@ const SHORT: Partial<Record<PushState, string>> = {
   unsupported: "Not available",
 };
 
-const OFF: PushPrefs = { receipts: false, lists: false, budget: false, updates: false };
+const OFF: PushPrefs = { receipts: false, lists: false, reminders: false, budget: false, updates: false };
 
 /** This device's notification state and choices, and changing them. */
 function usePush() {
@@ -57,9 +57,10 @@ function usePush() {
 /** Settings menu row: what this device gets, opening the page with the switches. */
 export function NotificationsRow() {
   const { state, prefs, ready } = usePush();
-  const on = [prefs.lists && "Lists", prefs.receipts && "Receipts", prefs.budget && "Budget", prefs.updates && "New features"].filter((k) => !!k);
+  const on = [prefs.lists && "Lists", prefs.reminders && "Shopping day", prefs.receipts && "Receipts", prefs.budget && "Spending",
+    prefs.updates && "New features"].filter((k) => !!k);
   const value = state === null ? "" : !ready ? SHORT[state]
-    : on.length === 4 ? "All" : on.length === 3 ? "3 of 4" : on.length === 1 ? `${on[0]} only` : on.length ? on.join(" & ") : "Off";
+    : on.length === 5 ? "All" : on.length > 2 ? `${on.length} of 5` : on.length === 1 ? `${on[0]} only` : on.length ? on.join(" & ") : "Off";
   return <SettingsRow href="/settings/notifications" icon={Bell} label="Notifications" value={value} />;
 }
 
@@ -91,11 +92,14 @@ export function NotificationsDetail() {
       <Choice id="notify-lists" label="Household lists" checked={prefs.lists} busy={busy === "lists"}
         description="When someone in your household creates a list, or adds or changes items."
         onChange={(on) => toggle("lists", on)} />
+      <Choice id="notify-reminders" label="Shopping day" checked={prefs.reminders} busy={busy === "reminders"}
+        description="In the morning, when there's a list for that day."
+        onChange={(on) => toggle("reminders", on)} />
       <Choice id="notify-receipts" label="Receipts" checked={prefs.receipts} busy={busy === "receipts"}
         description="When a receipt is ready to review, or couldn't be read."
         onChange={(on) => toggle("receipts", on)} />
-      <Choice id="notify-budget" label="Budget" checked={prefs.budget} busy={busy === "budget"}
-        description="When the household has used 80% of the month's budget, and when it's used up."
+      <Choice id="notify-budget" label="Spending & budget" checked={prefs.budget} busy={busy === "budget"}
+        description="When 80% of the month's budget is used, when it's used up, and on the 1st, what last month came to."
         onChange={(on) => toggle("budget", on)} />
       <Choice id="notify-updates" label="New features" checked={prefs.updates} busy={busy === "updates"}
         description="When something new is added to Listify."

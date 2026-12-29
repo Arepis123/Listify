@@ -1,13 +1,20 @@
 import "server-only";
+import { createHash } from "node:crypto";
 import webpush from "web-push";
 import type { SupabaseClient } from "@supabase/supabase-js";
 import { type PushMessage, updateMessage } from "@/lib/push-message";
 import { type Update, hasSeen } from "@/lib/whats-new";
 
-export { budgetMessage, exportMessage, listMessage, receiptMessage } from "@/lib/push-message";
+export {
+  budgetMessage, exportMessage, listMessage, monthSummaryMessage, receiptMessage, shopMessage,
+} from "@/lib/push-message";
 
 /** the push_subscriptions column that says whether a device wants this kind */
-const KIND_COLUMN = { receipts: "notify_receipts", lists: "notify_lists", budget: "notify_budget" } as const;
+const KIND_COLUMN = {
+  receipts: "notify_receipts", lists: "notify_lists", reminders: "notify_reminders", budget: "notify_budget",
+} as const;
+
+const DAY = 60 * 60 * 24;
 
 function configured(): boolean {
   const pub = process.env.NEXT_PUBLIC_VAPID_PUBLIC_KEY;
@@ -29,11 +36,13 @@ function configured(): boolean {
  * removed, permission turned off) are forgotten.
  */
 export async function notifyHousehold(admin: SupabaseClient, householdId: string, msg: PushMessage,
-  { kind, exceptUserId }: {
+  { kind, exceptUserId, ttl }: {
     /** only devices that chose this kind of notification */
     kind: keyof typeof KIND_COLUMN;
     /** whoever made the change: no point telling them */
     exceptUserId?: string | null;
+    /** seconds a phone that's off can still get it; a day unless given */
+    ttl?: number;
   }): Promise<number> {
   try {
     if (!configured()) return 0;
@@ -42,7 +51,7 @@ export async function notifyHousehold(admin: SupabaseClient, householdId: string
     if (!userIds.length) return 0;
     const { data: subs } = await admin.from("push_subscriptions").select("endpoint, p256dh, auth")
       .in("user_id", userIds).eq(KIND_COLUMN[kind], true);
-    return await send(admin, subs ?? [], msg);
+    return await send(admin, subs ?? [], msg, ttl);
   } catch (e) {
     console.error("push: could not notify", e);
     return 0;
@@ -88,11 +97,14 @@ export async function announceUpdate(admin: SupabaseClient, update: Update): Pro
 }
 
 /** Send to these devices; ones the push service no longer knows are forgotten. Returns how many got it. */
-async function send(admin: SupabaseClient, subs: { endpoint: string; p256dh: string; auth: string }[], msg: PushMessage): Promise<number> {
+async function send(admin: SupabaseClient, subs: { endpoint: string; p256dh: string; auth: string }[], msg: PushMessage, ttl = DAY): Promise<number> {
   const payload = JSON.stringify(msg);
+  // a message still waiting for a phone that's off is replaced by a newer one with the same topic:
+  // the tag, made to fit (32 characters at most, letters and digits)
+  const topic = createHash("sha256").update(msg.tag).digest("base64url").slice(0, 32);
   const results = await Promise.allSettled(subs.map((s) =>
     webpush.sendNotification({ endpoint: s.endpoint, keys: { p256dh: s.p256dh, auth: s.auth } }, payload,
-      { TTL: 60 * 60 * 24, urgency: "high", topic: msg.tag.replace(/[^A-Za-z0-9]/g, "").slice(-32) /* ≤32 chars: the receipt / list id */, timeout: 10_000 })));
+      { TTL: ttl, urgency: "high", topic, timeout: 10_000 })));
 
   const gone = results.flatMap((r, i) =>
     r.status === "rejected" && [404, 410].includes((r.reason as { statusCode?: number })?.statusCode ?? 0)

@@ -48,9 +48,19 @@ export const GUIDE: Topic[] = [
         steps: [
           "On **Lists**, tap {plus} at the top, then **New list**.",
           "Give it a name, or leave it empty to use today's date.",
-          "Pick the store if you know it, then tap **Create list**.",
+          "Pick the store and the shopping day if you know them, then tap **Create list**.",
         ],
         tip: "With a store chosen, items are grouped in that store's aisle order, and the cost is worked out from its prices first.",
+      },
+      {
+        id: "shopping-day", title: "Set a shopping day and get a reminder", link: LISTS,
+        words: "date when plan schedule calendar remind alert hari tarikh bila peringatan ingatkan",
+        steps: [
+          "Open the list, tap {more}, then **Set shopping day**. You can also pick it when you start a new list.",
+          "Tap a day in the coming week, or **Another day** for the calendar, then **Save**.",
+          "At about 8 am that day, everyone in the household gets a notification with the list.",
+        ],
+        tip: "Lists with a day come first on **Lists**, soonest on top. To remove the day, tap it again, then **Save**. The reminder needs **Shopping day** to be on: see “Turn on notifications”.",
       },
       {
         id: "add-items", title: "Add items and amounts", link: LISTS, words: "quantity kg type tambah barang kuantiti",
@@ -61,6 +71,16 @@ export const GUIDE: Topic[] = [
         ],
         examples: [["2 milk", "Milk ×2"], ["1.5 kg chicken", "Chicken ×1.5 kg"], ["roti x3", "Roti ×3"]],
         tip: "An item that's already on the list never gets a second line. If you type an amount, it's added to what's there.",
+      },
+      {
+        id: "running-low", title: "Add what's running low", link: LISTS,
+        words: "suggest suggestion usual regular due again predict habis nak habis cadangan biasa beli",
+        steps: [
+          "Open a list you're planning. If something you often buy has probably run out, it says **Running low?**",
+          "Tap that line to see what, when you last bought it and how long it usually lasts.",
+          "Tap {plus} to add one to the list, or {remove} if you don't need it.",
+        ],
+        tip: "It learns from finished trips, and needs an item to be bought at least twice. With a shopping day set, it looks at what will have run out by then. One thing under two names, such as Eggs and Telur, counts as two: see “Merge one item saved under two names”.",
       },
       {
         id: "paste-list", title: "Paste a whole list", link: LISTS, words: "whatsapp copy message chat import tampal salin",
@@ -287,14 +307,14 @@ export const GUIDE: Topic[] = [
     id: "spending", group: "Money", title: "Spending and budget", summary: "Where the money goes, and what's left",
     howTos: [
       {
-        id: "month", title: "See what you spent", link: SPENDING, words: "month category store chart total bulan belanja perbelanjaan",
+        id: "month", title: "See what you spent", link: SPENDING, words: "month category store chart total summary bulan belanja perbelanjaan ringkasan",
         steps: [
           "Open **Spending**. It starts with this month.",
           "Use {back} and {next}, or tap a column in the chart, to see another month.",
           "Tap a category to see the items in it.",
           "Further down, tap a receipt to open it.",
         ],
-        tip: "Only receipts you've confirmed are counted. Two receipts from the same trip are shown as one row, added up.",
+        tip: "Only receipts you've confirmed are counted, and two from the same trip are shown as one row. On the 1st, a notification tells you what last month came to. It's also at the top of **Lists** for the first week, until you open or close it.",
       },
       {
         id: "budget", title: "Set a monthly budget", link: SPENDING, words: "limit amount left over warning bajet had",
@@ -460,8 +480,9 @@ export const GUIDE: Topic[] = [
         steps: [
           "Go to **Settings**, then **Notifications**.",
           "**Household lists**: someone made a list, or added or changed items.",
+          "**Shopping day**: in the morning, when there's a list for that day.",
           "**Receipts**: a receipt is ready to check, or couldn't be read.",
-          "**Budget**: 80% of the month's budget is used, and when it's used up.",
+          "**Spending & budget**: 80% of the month's budget is used, or all of it; and on the 1st, what last month came to.",
           "**New features**: something was added to Listify.",
         ],
         tip: "On iPhone this only works in the Home Screen app. Each phone has its own choices, and you're never told about your own changes.",

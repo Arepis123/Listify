@@ -17,6 +17,15 @@ export interface Update {
 
 export const UPDATES: Update[] = [
   {
+    date: "2026-12-31",
+    summary: "Shopping days and what's running low",
+    items: [
+      { title: "Shopping day", text: "Pick a day for a list, and everyone is reminded that morning.", howTo: "shopping-day" },
+      { title: "Running low?", text: "A list you're planning suggests what you usually buy and may have run out of.", howTo: "running-low" },
+      { title: "Month-end summary", text: "At the start of a month, see what the last one came to.", howTo: "month" },
+    ],
+  },
+  {
     date: "2026-12-30",
     summary: "Two receipts for one trip",
     items: [

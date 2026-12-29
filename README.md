@@ -64,11 +64,25 @@ whoever asked gets a notification, and can save the file from that page for 7 da
 cut off is taken up again when the page is open, or by `/api/keep-awake`, which also deletes old
 files. It's a copy to keep or work with; it can't be loaded back in.
 
-**Notifications.** Settings → Notifications has four switches per device: **Household lists**
+**Running low?** A list being planned suggests things the household buys again and again that will
+have run out by the shopping day (or today), worked out from finished trips: at least two purchases,
+and the amount counts. "Not needed" is kept per phone, until the item is bought again.
+See `web/src/lib/running-low.ts`.
+
+**Shopping day.** A list can have a day (New list, or the list's menu → Set shopping day). Lists with
+one come first, soonest on top, and at about 8 am in Malaysia that day the household is reminded.
+Picking today after 8 am sends nothing. **Month-end summary:** on the 1st, each household that
+spent something is told what last month came to, against its budget (or the month before), and the
+biggest category. It's also a note on the Lists page for the first week, until that person closes it
+or opens that month on Spending (`month_seen` on the account). Both notifications are sent once, by `/api/keep-awake`; its 4 pm run sends what the morning one
+couldn't (the summary: up to the 3rd).
+
+**Notifications.** Settings → Notifications has five switches per device: **Household lists**
 (someone creates a list, or adds / changes / removes items; batched into one message per list
-after a pause, never for your own changes or for ticks), **Receipts** (ready to review, or
-couldn't be read), **Budget** (80% used, and used up: once each a month; whoever added the
-spending sees it in the app instead) and **New features** (see What's new). Web Push: free, no extra service. On iPhone it only works in the Home Screen
+after a pause, never for your own changes or for ticks), **Shopping day** (the morning reminder),
+**Receipts** (ready to review, or couldn't be read), **Spending & budget** (80% used, and used up:
+once each a month; whoever added the spending sees it in the app instead; and the month-end
+summary) and **New features** (see What's new). Web Push: free, no extra service. On iPhone it only works in the Home Screen
 app (iOS 16.4+), and only in production builds (the service worker isn't registered by `next dev`).
 
 **Store aisle order.** Settings → Categories → "Order for" a store sets the category order for
@@ -202,6 +216,9 @@ cd web && npx tsx src/lib/receipt-lines.test.ts # duplicate scans merged
 cd web && npx tsx src/lib/trip-receipts.test.ts # a trip with several receipts
 cd web && npx tsx src/lib/spending.test.ts   # monthly / category totals
 cd web && npx tsx src/lib/budget.test.ts     # which budget applies, 80% / 100%
+cd web && npx tsx src/lib/shop-day.test.ts   # shopping day: labels, when a reminder is due
+cd web && npx tsx src/lib/running-low.test.ts # what will have run out, from past trips
+cd web && npx tsx src/lib/month-note.test.ts # last month's summary: words, when it's shown
 cd web && npx tsx src/lib/estimate.test.ts   # what a list will cost
 cd web && npx tsx src/lib/entry.test.ts      # typed and pasted items, amounts, notes
 cd web && npx tsx src/lib/offline-adds.test.ts # items added without signal
@@ -225,7 +242,7 @@ cd web && npx tsx src/lib/turnstile.test.ts  # bot check: waiting, expired, bloc
   deletes each photo after confirming (prices are kept).
 - **Supabase pauses** projects after 7 days with little activity ("a few user requests to the
   database each day" is typically enough). `web/vercel.json` has Vercel call `/api/keep-awake`
-  three times a day to make those requests, on the production deployment only (Vercel → Settings →
+  three times a day to make those requests (and to send reminders, see Shopping day), on the production deployment only (Vercel → Settings →
   Cron Jobs shows them). If it does get paused, click "Restore" in the dashboard. Optional: set
   `CRON_SECRET` in Vercel to a long random string, so only Vercel can call it.
 - **Vercel Hobby**: the scan route uses `maxDuration = 60`; the app wakes the OCR server first so

@@ -9,7 +9,7 @@ import { money, qty as fmtQty } from "@/lib/format";
 import type { Category, List, ListItem, Receipt } from "@/lib/types";
 import { UNCATEGORISED, guessCategoryFor } from "@/lib/categories";
 import { deleteList, duplicateList } from "../../../actions";
-import { Check, ChevronLeft, ClipboardPaste, CloudOff, Copy, MoreHorizontal, Pencil, Receipt as ReceiptIcon, RotateCcw, Store, Trash2 } from "lucide-react";
+import { CalendarDays, Check, ChevronLeft, ClipboardPaste, CloudOff, Copy, MoreHorizontal, Pencil, Receipt as ReceiptIcon, RotateCcw, Store, Trash2 } from "lucide-react";
 import {
   Dialog, DialogClose, DialogContent, DialogFooter, DialogHeader, DialogTitle,
 } from "@/components/ui/dialog";
@@ -29,10 +29,15 @@ import { isScanned, isWaiting, receiptButton } from "@/lib/trip-receipts";
 import { type Entry, NOTE_MAX, type PastedItem, foldInto, parseEntry } from "@/lib/entry";
 import { AddItemField } from "./add-item-field";
 import { ItemRow } from "./item-row";
+import { ShopDayPicker } from "@/components/shop-day-picker";
 import { StorePicker } from "@/components/store-picker";
+import { plannedFor } from "@/lib/shop-day";
+import { useToday } from "@/lib/use-today";
 import { useListActivity } from "./use-list-activity";
 import { UnboughtDialog } from "./unbought-dialog";
 import { ListEstimate } from "./list-estimate";
+import { RunningLow } from "./running-low";
+import type { Usual } from "@/lib/running-low";
 import { PasteDialog } from "./paste-dialog";
 import { type PriceBook, estimateList } from "@/lib/estimate";
 import {
@@ -65,11 +70,15 @@ interface Props {
   /** household categories, in aisle order (set in Settings) */
   categories: Category[];
   userId: string;
+  /** yyyy-mm-dd, as the server sees it */
+  today: string;
   memberNames: Record<string, string>;
   /** what items cost last time, for the estimate */
   prices: PriceBook;
   /** what's left of this month's budget; null without one */
   budgetLeft: { month: string; left: number } | null;
+  /** what the household buys again and again, for "Running low?" */
+  usuals: Usual[];
 }
 
 /** crypto.randomUUID only exists on https/localhost; phones on the LAN dev server use http */
@@ -97,7 +106,7 @@ function toRow({ id, list_id, household_id, name, quantity, unit, note, category
 
 interface Section { key: string; title: string; items: ListItem[] }
 
-export function ListView({ initialList, initialItems, receipts, known, stores, knownCategories, categories, userId, memberNames, listSize, prices, budgetLeft }: Props) {
+export function ListView({ initialList, initialItems, receipts, known, stores, knownCategories, categories, userId, today: serverToday, memberNames, listSize, prices, budgetLeft, usuals }: Props) {
   const supabase = createClient();
   const router = useRouter();
   const [list, setList] = useState(initialList);
@@ -112,6 +121,9 @@ export function ListView({ initialList, initialItems, receipts, known, stores, k
   const [renaming, setRenaming] = useState(false);
   const [choosingStore, setChoosingStore] = useState(false);
   const [storeDraft, setStoreDraft] = useState("");
+  const [choosingDay, setChoosingDay] = useState(false);
+  const [dayDraft, setDayDraft] = useState("");
+  const today = useToday(serverToday);
   const [, startTransition] = useTransition();
   // stays pending until the new list has opened; then the "Duplicating…" toast goes
   const [duplicating, startDuplicate] = useTransition();
@@ -624,6 +636,17 @@ export function ListView({ initialList, initialItems, receipts, known, stores, k
     else startTransition(() => router.refresh());
   }
 
+  async function changeDay(day: string) {
+    const shop_on = day || null;
+    setChoosingDay(false);
+    if (shop_on === (list.shop_on ?? null)) return;
+    const prev = list;
+    setList({ ...list, shop_on });
+    const { error } = await supabase.from("lists").update({ shop_on }).eq("id", list.id);
+    if (error) fail("Couldn't change the shopping day", () => setList(prev));
+    else startTransition(() => router.refresh());
+  }
+
   async function rename(raw: string) {
     const title = raw.trim().slice(0, 120);
     setRenaming(false);
@@ -655,7 +678,7 @@ export function ListView({ initialList, initialItems, receipts, known, stores, k
         <div className="min-w-0 flex-1 pt-1">
           <h1 className="truncate text-xl font-semibold tracking-tight">{list.title}</h1>
           <p className="text-muted-foreground text-sm">
-            {mode === "planning" && `${items.length} item${items.length === 1 ? "" : "s"} · ${pastTrip ? "Editing past trip" : "Planning"}`}
+            {mode === "planning" && `${items.length} item${items.length === 1 ? "" : "s"} · ${pastTrip ? "Editing past trip" : list.shop_on ? plannedFor(list.shop_on, today) : "Planning"}`}
             {mode === "shopping" && `${checkedCount} of ${items.length} in trolley`}
             {mode !== "done" && list.store_name && ` · ${list.store_name}`}
             {mode === "done" && (spent > 0 ? `Spent ${money(spent)}${list.store_name ? ` at ${list.store_name}` : ""}` : "Shopping done")}
@@ -665,7 +688,7 @@ export function ListView({ initialList, initialItems, receipts, known, stores, k
           <DropdownMenuTrigger asChild>
             <Button variant="ghost" size="icon" aria-label="More" className="-mr-2"><MoreHorizontal className="size-5" /></Button>
           </DropdownMenuTrigger>
-          <DropdownMenuContent align="end" className="w-48">
+          <DropdownMenuContent align="end" className="w-52">
             <DropdownMenuItem onSelect={() => setRenaming(true)}><Pencil /> Rename list</DropdownMenuItem>
             {mode !== "done" && (
               <DropdownMenuItem onSelect={() => setPasting("")}><ClipboardPaste /> Paste a list</DropdownMenuItem>
@@ -673,6 +696,11 @@ export function ListView({ initialList, initialItems, receipts, known, stores, k
             {mode !== "done" && (
               <DropdownMenuItem onSelect={() => { setStoreDraft(list.store_name ?? ""); setChoosingStore(true); }}>
                 <Store /> {list.store_name ? "Change store" : "Choose store"}
+              </DropdownMenuItem>
+            )}
+            {mode === "planning" && !pastTrip && (
+              <DropdownMenuItem onSelect={() => { setDayDraft(list.shop_on ?? ""); setChoosingDay(true); }}>
+                <CalendarDays /> {list.shop_on ? "Change shopping day" : "Set shopping day"}
               </DropdownMenuItem>
             )}
             {mode !== "planning" && (
@@ -730,6 +758,20 @@ export function ListView({ initialList, initialItems, receipts, known, stores, k
             </form>
           </DialogContent>
         </Dialog>
+        <Dialog open={choosingDay} onOpenChange={setChoosingDay}>
+          <DialogContent className="sm:max-w-sm">
+            <DialogHeader>
+              <DialogTitle>Shopping day</DialogTitle>
+            </DialogHeader>
+            <form onSubmit={(e) => { e.preventDefault(); changeDay(dayDraft); }} className="space-y-4">
+              <ShopDayPicker id="list-day" value={dayDraft} onChange={setDayDraft} />
+              <DialogFooter>
+                <DialogClose asChild><Button type="button" variant="outline">Cancel</Button></DialogClose>
+                <Button>Save</Button>
+              </DialogFooter>
+            </form>
+          </DialogContent>
+        </Dialog>
         <ConfirmDialog open={confirmDelete} onOpenChange={setConfirmDelete}
           title="Delete this list?" description="Its items, ticks, receipts and the prices from them are removed for everyone in the household."
           onConfirm={() => startTransition(() => deleteList(list.id))} />
@@ -763,6 +805,10 @@ export function ListView({ initialList, initialItems, receipts, known, stores, k
       )}
       {/* before paying only: a finished trip has its real total */}
       {mode !== "done" && !pastTrip && !receiptWaiting && <ListEstimate estimate={estimate} budget={budgetLeft} />}
+      {mode === "planning" && !pastTrip && !receiptWaiting && (
+        <RunningLow usuals={usuals} day={list.shop_on && list.shop_on > today ? list.shop_on : today} onList={onListKeys}
+          onAdd={({ name, quantity, unit }) => addRows([newItem({ name, quantity, unit }, lastPosition() + 1)])} />
+      )}
 
       {items.length === 0 ? (
         <div className="py-10 text-center">

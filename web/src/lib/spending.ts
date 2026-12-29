@@ -80,6 +80,15 @@ export function receiptRows(receipts: MonthReceipt[]): (MonthReceipt & { count: 
   return [...rows.values()];
 }
 
+/**
+ * Where most of the month went, or null when that can't be said: the biggest part has no category,
+ * or there's only one.
+ */
+export function biggestCategory(m: MonthSummary): { name: string; amount: number } | null {
+  const groups = m.categories.filter((g) => g.key !== ADJUSTMENT);
+  return groups.length > 1 && groups[0].key ? { name: groups[0].name, amount: groups[0].amount } : null;
+}
+
 const TZ = "Asia/Kuala_Lumpur";
 const round = (n: number) => Math.round(n * 100) / 100;
 

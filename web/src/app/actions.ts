@@ -16,6 +16,8 @@ import { itemKey } from "@/lib/item-names";
 import { guessCategoryFor } from "@/lib/categories";
 import { alertLevel, parseAmount } from "@/lib/budget";
 import { checkBudget } from "@/lib/budget-alert";
+import { hasSeenMonth, monthSeen, noteMonth } from "@/lib/month-note";
+import { isDay } from "@/lib/shop-day";
 import { localDate, receiptDate } from "@/lib/spending";
 import { loadMonthSpent } from "@/lib/spending-data";
 import { UPDATES } from "@/lib/whats-new";
@@ -43,6 +45,17 @@ export async function markNewsSeen(date: string) {
   if (!UPDATES.some((u) => u.date === date)) return;
   const supabase = await createClient();
   const { error } = await supabase.auth.updateUser({ data: { news_seen: date } });
+  if (!error) revalidatePath("/");
+}
+
+/** The note about last month was closed, or that month was opened. Remembered on the account, per household. */
+export async function markMonthSeen(month: string, householdId: string) {
+  if (month !== noteMonth(localDate(new Date().toISOString()))) return;
+  const { supabase, households } = await requireHousehold();
+  if (!households.some((h) => h.id === householdId)) return;
+  const { data: { user } } = await supabase.auth.getUser();
+  if (!user || hasSeenMonth(user.user_metadata, month, householdId)) return;
+  const { error } = await supabase.auth.updateUser({ data: monthSeen(user.user_metadata, month, householdId) });
   if (!error) revalidatePath("/");
 }
 
@@ -92,12 +105,17 @@ export async function joinAnotherHousehold(_: FormState, form: FormData): Promis
   redirect("/");
 }
 
-/** Settings → tap another household to show it on this device. */
-export async function switchHousehold(householdId: string) {
+/** Show another of your households on this device, staying where you are. */
+export async function showHousehold(householdId: string) {
   const { households } = await requireHousehold();
   if (!households.some((h) => h.id === householdId)) throw new Error("Not a member of that household");
   await setActiveHousehold(householdId);
   revalidatePath("/", "layout");
+}
+
+/** Settings → tap another household to show it on this device. */
+export async function switchHousehold(householdId: string) {
+  await showHousehold(householdId);
   redirect("/");
 }
 
@@ -164,10 +182,11 @@ export async function signOut() {
 
 /**
  * Lists page → + → New list: the name given, or "Groceries 3 Dec 26" (or "… - 2" when this
- * household already has one by that name), and the store it's for (optional). Returns the new list's id for the page to open;
- * no redirect() here, since that's delivered as a thrown error the caller would take for a failure.
+ * household already has one by that name), the store it's for and the day (both optional). Returns
+ * the new list's id for the page to open; no redirect() here, since that's delivered as a thrown
+ * error the caller would take for a failure.
  */
-export async function createList(title = "", store = ""): Promise<{ id: string } | { error: string }> {
+export async function createList(title = "", store = "", day = ""): Promise<{ id: string } | { error: string }> {
   const { supabase, household } = await requireHousehold();
   let name = title.trim().slice(0, 120);
   if (!name) {
@@ -177,7 +196,7 @@ export async function createList(title = "", store = ""): Promise<{ id: string }
     name = uniqueListName(base, (same ?? []).map((l) => l.title as string));
   }
   const { data, error } = await supabase.from("lists")
-    .insert({ household_id: household.id, title: name, store_name: store.trim().slice(0, 40) || null })
+    .insert({ household_id: household.id, title: name, store_name: store.trim().slice(0, 40) || null, ...(isDay(day) && { shop_on: day }) })
     .select("id").single();
   if (error) return { error: error.message };
   revalidatePath("/");

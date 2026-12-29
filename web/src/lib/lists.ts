@@ -1,4 +1,5 @@
 import type { SupabaseClient } from "@supabase/supabase-js";
+import { bySoonest } from "@/lib/shop-day";
 import type { List } from "@/lib/types";
 
 /** A list as shown on the Lists page: enough to show progress, spend and receipt state. */
@@ -12,6 +13,11 @@ export const PAST_PAGE = 50;
 
 const SUMMARY = "*, list_items(checked, line_total), receipts(status)";
 
+/** The day a list is planned for. Not once it's being shopped, or for a past trip that's being corrected. */
+export function shopDay(l: Pick<List, "status" | "shop_on" | "completed_at">): string | null {
+  return l.status === "planning" && !l.completed_at ? l.shop_on ?? null : null;
+}
+
 /** ilike pattern for a title search ("kenduri" -> "%kenduri%"), with % and _ taken literally */
 function titlePattern(q: string): string | null {
   const t = q.trim().slice(0, 100);
@@ -20,7 +26,8 @@ function titlePattern(q: string): string | null {
 
 /**
  * Lists still being planned or shopped: few at a time, so all of them (with a safety cap). Lists
- * being shopped come first (that's what you need in the store), then planning; newest first in each.
+ * being shopped come first (that's what you need in the store), then the ones with a shopping day,
+ * soonest first, then the rest; newest first in each.
  */
 export async function activeLists(supabase: SupabaseClient, householdId: string, search = ""): Promise<ListSummary[]> {
   let req = supabase.from("lists").select(SUMMARY)
@@ -30,7 +37,8 @@ export async function activeLists(supabase: SupabaseClient, householdId: string,
   if (like) req = req.ilike("title", like);
   const { data } = await req;
   const rank = (l: ListSummary) => (l.status === "shopping" ? 0 : 1);
-  return ((data ?? []) as ListSummary[]).sort((a, b) => rank(a) - rank(b)); // stable: keeps newest first
+  // stable: keeps newest first
+  return ((data ?? []) as ListSummary[]).sort((a, b) => rank(a) - rank(b) || bySoonest({ shop_on: shopDay(a) }, { shop_on: shopDay(b) }));
 }
 
 /**

@@ -108,7 +108,9 @@ export interface PushPrefs {
   receipts: boolean;
   /** someone in the household created a list or changed its items */
   lists: boolean;
-  /** the month's budget is nearly used, or used up */
+  /** the morning of a list's shopping day */
+  reminders: boolean;
+  /** the month's budget is nearly used, or used up; and what the month came to */
   budget: boolean;
   /** the app itself has something new */
   updates: boolean;
@@ -121,10 +123,10 @@ export async function getPrefs(): Promise<PushPrefs | null> {
     const sub = await currentSubscription();
     if (!sub) return null;
     const { data } = await createClient().from("push_subscriptions")
-      .select("notify_receipts, notify_lists, notify_budget, notify_updates").eq("endpoint", sub.endpoint).maybeSingle();
+      .select("notify_receipts, notify_lists, notify_reminders, notify_budget, notify_updates").eq("endpoint", sub.endpoint).maybeSingle();
     return data ? {
-      receipts: data.notify_receipts as boolean, lists: data.notify_lists as boolean, budget: data.notify_budget as boolean,
-      updates: data.notify_updates as boolean,
+      receipts: data.notify_receipts as boolean, lists: data.notify_lists as boolean,
+      reminders: data.notify_reminders as boolean, budget: data.notify_budget as boolean, updates: data.notify_updates as boolean,
     } : null;
   } catch {
     return null;
@@ -148,7 +150,8 @@ export async function setPrefs(prefs: PushPrefs): Promise<PushState> {
   if (!sub) return pushState();
   const { error } = await createClient().from("push_subscriptions")
     .update({
-      notify_receipts: prefs.receipts, notify_lists: prefs.lists, notify_budget: prefs.budget, notify_updates: prefs.updates,
+      notify_receipts: prefs.receipts, notify_lists: prefs.lists, notify_reminders: prefs.reminders, notify_budget: prefs.budget,
+      notify_updates: prefs.updates,
     }).eq("endpoint", sub.endpoint);
   if (error) throw new Error(error.message);
   return "on";

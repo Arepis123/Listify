@@ -9,7 +9,8 @@ import { loadKnownNames, loadKnownStores } from "@/lib/known-names";
 import { storeKey } from "@/lib/store-names";
 import { orderForStore } from "@/lib/store-layouts";
 import { priceBook } from "@/lib/estimate";
-import { loadBudgetLeft, loadPastItems } from "@/lib/spending-data";
+import { localDate } from "@/lib/spending";
+import { loadBudgetLeft, loadPastItems, loadUsuals } from "@/lib/spending-data";
 
 export default async function ListPage(props: PageProps<"/lists/[id]">) {
   const { id } = await props.params;
@@ -18,6 +19,7 @@ export default async function ListPage(props: PageProps<"/lists/[id]">) {
   const knownStores = loadKnownStores(supabase, household.id);
   const pastItems = loadPastItems(supabase, household.id);
   const budgetLeft = loadBudgetLeft(supabase, household.id);
+  const usuals = loadUsuals(supabase, household.id, id);
 
   const [{ data: list }, { data: items }, { data: receipts }, { data: history }, { data: members }, { data: categories }] =
     await Promise.all([
@@ -64,10 +66,12 @@ export default async function ListPage(props: PageProps<"/lists/[id]">) {
       knownCategories={knownCategories}
       categories={orderedCategories}
       userId={userId}
+      today={localDate(new Date().toISOString())}
       listSize={parseListSize((await cookies()).get(LIST_SIZE_COOKIE)?.value)}
       prices={priceBook(await pastItems, list.store_name)}
       // a list of another household (opened from a notification) isn't paid from this one's budget
       budgetLeft={list.household_id === household.id ? await budgetLeft : null}
+      usuals={list.household_id === household.id ? await usuals : []}
       memberNames={Object.fromEntries((members ?? []).map((m) => [m.user_id, m.display_name]))}
     />
   );

@@ -2,7 +2,10 @@ import "server-only";
 import type { SupabaseClient } from "@supabase/supabase-js";
 import { type BudgetRow, budgetFor, budgetLeft } from "@/lib/budget";
 import type { PastItem } from "@/lib/estimate";
-import { type Expense, type SpendReceipt, fromExpense, localDate, monthlyTotals } from "@/lib/spending";
+import { hasSeenMonth, monthText, noteMonth } from "@/lib/month-note";
+import { type Purchase, type Usual, shoppedOn, usuals } from "@/lib/running-low";
+import { itemKey } from "@/lib/item-names";
+import { type Expense, type SpendReceipt, addMonths, fromExpense, localDate, monthlyTotals } from "@/lib/spending";
 
 /** Everything the household spent from the start of a month (yyyy-mm) on, with or without a receipt. */
 export async function loadSpending(supabase: SupabaseClient, householdId: string, from: string): Promise<SpendReceipt[]> {
@@ -40,6 +43,27 @@ export async function loadBudgetLeft(supabase: SupabaseClient, householdId: stri
   return budget === null ? null : { month, left: budgetLeft(await loadMonthSpent(supabase, householdId, month), budget) };
 }
 
+/**
+ * In the first week of a month: what the last one came to, for the note on the Lists page. Null
+ * when nothing was spent, or the person signed in has seen it.
+ */
+export async function loadMonthNote(supabase: SupabaseClient, householdId: string):
+  Promise<{ month: string; title: string; compared: string | null } | null> {
+  const month = noteMonth(localDate(new Date().toISOString()));
+  if (!month) return null;
+  const { data } = await supabase.auth.getClaims();
+  if (hasSeenMonth(data?.claims?.user_metadata, month, householdId)) return null;
+  const before = addMonths(month, -1);
+  const [spending, budgets, { data: { user } }] = await Promise.all([
+    loadSpending(supabase, householdId, before), loadBudgets(supabase, householdId),
+    supabase.auth.getUser(), // the sign-in token can be up to an hour behind: ask the account itself
+  ]);
+  const totals = monthlyTotals(spending);
+  const spent = totals.get(month) ?? 0;
+  if (!user || spent <= 0 || hasSeenMonth(user.user_metadata, month, householdId)) return null;
+  return { month, ...monthText({ month, spent, budget: budgetFor(budgets, month), before: totals.get(before) ?? 0 }) };
+}
+
 /** Items from past trips with what they cost, newest first: for estimating a list (estimate.ts). */
 export async function loadPastItems(supabase: SupabaseClient, householdId: string): Promise<PastItem[]> {
   const { data } = await supabase.from("list_items").select("name, quantity, unit, line_total, lists(store_name)")
@@ -48,4 +72,33 @@ export async function loadPastItems(supabase: SupabaseClient, householdId: strin
   return (data ?? []).map(({ lists, ...i }) => ({
     ...i, store: (lists as unknown as { store_name: string | null } | null)?.store_name ?? null,
   })) as PastItem[];
+}
+
+/**
+ * What the household buys again and again (running-low.ts), for a list being planned. Not what's
+ * on another list that's still open: someone has thought of that already.
+ */
+export async function loadUsuals(supabase: SupabaseClient, householdId: string, listId: string): Promise<Usual[]> {
+  const [{ data: bought }, { data: planned }] = await Promise.all([
+    // a past trip that's being corrected still counts: it keeps the day it was completed
+    supabase.from("list_items")
+      .select("name, quantity, unit, checked_at, list_id, lists!inner(completed_at, receipts(purchased_at, status))")
+      .eq("household_id", householdId).eq("checked", true).neq("list_id", listId).not("lists.completed_at", "is", null)
+      .order("checked_at", { ascending: false, nullsFirst: false }).limit(1000),
+    supabase.from("list_items").select("name, lists!inner(completed_at)")
+      .eq("household_id", householdId).neq("list_id", listId).is("lists.completed_at", null).limit(1000),
+  ]);
+  const trips = new Map<string, NonNullable<typeof bought>>();
+  for (const i of bought ?? []) trips.set(i.list_id, [...(trips.get(i.list_id) ?? []), i]);
+  const purchases: Purchase[] = [...trips.values()].flatMap((items) => {
+    const { completed_at, receipts } = items[0].lists as unknown as
+      { completed_at: string; receipts: { purchased_at: string | null; status: string }[] };
+    const day = shoppedOn({
+      receiptDays: receipts.filter((r) => r.status === "confirmed").map((r) => r.purchased_at),
+      ticked: items.map((i) => i.checked_at), completed_at,
+    });
+    return items.map(({ name, quantity, unit }) => ({ name, quantity, unit, day }));
+  });
+  const elsewhere = new Set((planned ?? []).map((i) => itemKey(i.name)));
+  return usuals(purchases).filter((u) => !elsewhere.has(u.key));
 }

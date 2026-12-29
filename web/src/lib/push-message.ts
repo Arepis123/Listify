@@ -2,6 +2,7 @@
 // so it can be tested on its own.
 import { money, moneyShort } from "@/lib/format";
 import { periodLabel } from "@/lib/export-period";
+import { monthText } from "@/lib/month-note";
 import { monthLabel } from "@/lib/spending";
 import type { Receipt } from "@/lib/types";
 
@@ -90,6 +91,36 @@ export function updateMessage(update: { date: string; summary: string }): PushMe
   };
 }
 
+/** The morning of a list's shopping day. */
+export function shopMessage(list: { id: string; title: string; store: string | null; items: number }): PushMessage {
+  const items = list.items ? `${list.items} item${list.items === 1 ? "" : "s"}` : "nothing on it yet";
+  return {
+    title: "Shopping today", body: [list.title, items, list.store?.trim()].filter(Boolean).join(" · "),
+    url: `/lists/${list.id}`, tag: `shop-${list.id}`,
+  };
+}
+
+/** Opens Spending for this household, also when the phone is showing another one. */
+const spendingUrl = (householdId: string, month: string) => `/spending?m=${month}&h=${householdId}`;
+
+/** On the 1st: what last month came to, against the budget or else the month before. */
+export function monthSummaryMessage(household: { id: string; name: string }, m: {
+  month: string; spent: number; budget: number | null;
+  /** spent the month before; 0 when nothing was */
+  before: number;
+  top: { name: string; amount: number } | null;
+}): PushMessage {
+  const { title, compared } = monthText(m);
+  const parts = compared ? [compared] : [];
+  if (m.top) parts.push(`Most went on ${m.top.name}: ${money(m.top.amount)}.`);
+  if (!parts.length) parts.push("Tap to see where it went.");
+  return {
+    title,
+    body: `${household.name.trim() ? `${household.name.trim()}: ` : ""}${parts.join(" ")}`,
+    url: spendingUrl(household.id, m.month), tag: `month-${m.month}-${household.id}`,
+  };
+}
+
 /**
  * "Close to December's budget" / "Over December's budget". `push` names the household (someone can
  * be in several); `own` is for the person who just added the spending, who is looking at it.
@@ -106,7 +137,7 @@ export function budgetMessage(household: { id: string; name: string },
   return {
     push: {
       title, body: `${household.name.trim() ? `${household.name.trim()}: ` : ""}${own}`,
-      url: "/spending", tag: `budget-${household.id}`,
+      url: spendingUrl(household.id, b.month), tag: `budget-${household.id}`,
     },
     own,
   };

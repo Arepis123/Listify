@@ -13,6 +13,7 @@ import { createList } from "../actions";
 import { Dialog, DialogClose, DialogContent, DialogFooter, DialogHeader, DialogTitle } from "@/components/ui/dialog";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
+import { ShopDayPicker } from "@/components/shop-day-picker";
 import { StorePicker } from "@/components/store-picker";
 import { HouseholdSwitcher } from "./household-switcher";
 import { ListSearch } from "./list-search";
@@ -35,12 +36,13 @@ export function ListsHeader({ households, activeId, search, stores }: {
   const [newOpen, setNewOpen] = useState(false);
   const [title, setTitle] = useState("");
   const [store, setStore] = useState("");
+  const [day, setDay] = useState("");
 
   function newList() {
     startCreate(async () => {
       let res: Awaited<ReturnType<typeof createList>>;
       try {
-        res = await createList(title, store);
+        res = await createList(title, store, day);
       } catch {
         res = { error: "Check your connection and try again." };
       }
@@ -49,6 +51,7 @@ export function ListsHeader({ households, activeId, search, stores }: {
         setNewOpen(false);
         setTitle("");
         setStore("");
+        setDay("");
         router.push(`/lists/${res.id}`);
       }
     });
@@ -102,14 +105,21 @@ export function ListsHeader({ households, activeId, search, stores }: {
             <DialogTitle>New list</DialogTitle>
           </DialogHeader>
           <form className="space-y-5" onSubmit={(e) => { e.preventDefault(); newList(); }}>
-            <div className="space-y-2">
-              <Label htmlFor="new-title">Name</Label>
-              <Input id="new-title" value={title} onChange={(e) => setTitle(e.target.value)} maxLength={120}
-                placeholder="Leave empty for today's date" autoComplete="off" enterKeyHint="done" />
-            </div>
-            <div className="space-y-2">
-              <Label htmlFor="new-store">Store <span className="text-muted-foreground font-normal">(optional)</span></Label>
-              <StorePicker id="new-store" value={store} onChange={setStore} stores={stores} />
+            {/* with many stores it's taller than a phone: the fields scroll, the buttons stay */}
+            <div className="-mx-4 -my-1 max-h-[calc(100dvh-13.5rem)] space-y-5 overflow-y-auto px-4 py-1">
+              <div className="space-y-2">
+                <Label htmlFor="new-title">Name</Label>
+                <Input id="new-title" value={title} onChange={(e) => setTitle(e.target.value)} maxLength={120}
+                  placeholder="Leave empty for today's date" autoComplete="off" enterKeyHint="done" />
+              </div>
+              <div className="space-y-2">
+                <Label htmlFor="new-store">Store <span className="text-muted-foreground font-normal">(optional)</span></Label>
+                <StorePicker id="new-store" value={store} onChange={setStore} stores={stores} />
+              </div>
+              <div className="space-y-2">
+                <Label htmlFor="new-day">Shopping day <span className="text-muted-foreground font-normal">(optional)</span></Label>
+                <ShopDayPicker id="new-day" value={day} onChange={setDay} />
+              </div>
             </div>
             <DialogFooter>
               <DialogClose asChild><Button type="button" variant="outline" disabled={creating}>Cancel</Button></DialogClose>

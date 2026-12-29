@@ -1,7 +1,7 @@
 // Run: npx tsx src/lib/spending.test.ts
 import assert from "node:assert/strict";
 import {
-  ADJUSTMENT, UNKNOWN_STORE, addMonths, fromExpense, isMonth, localDate, monthlyTotals, receiptRows, summariseMonth, type SpendLine, type SpendReceipt,
+  ADJUSTMENT, UNKNOWN_STORE, addMonths, biggestCategory, fromExpense, isMonth, localDate, monthlyTotals, receiptRows, summariseMonth, type SpendLine, type SpendReceipt,
 } from "./spending";
 
 const line = (name: string, line_total: number, category_id: string | null, extra: Partial<SpendLine> = {}): SpendLine =>
@@ -80,6 +80,16 @@ assert.deepEqual(summariseMonth(receipts, "2026-10", cats, "Other").categories, 
     ["1", 177.45, 2], ["3", 5, 1], ["4", 6, 1], ["5", 7, 1], ["6", 8, 1], ["7", 9, 1]]);
   assert.equal(rows.reduce((n, r) => n + r.amount, 0).toFixed(2), s.total.toFixed(2));
   assert.equal(s.receipts.find((r) => r.id === "1")!.amount, 100.1); // the month's own rows are untouched
+}
+
+// where most of a month went, only when that can be said
+{
+  const most = (...lines: SpendLine[]) => biggestCategory(summariseMonth(
+    [receipt("a", { total: 200, purchased_at: "2026-12-01", receipt_lines: lines })], "2026-12", cats, "Other"));
+  assert.deepEqual(most(line("Milk", 10, "dairy"), line("Beef", 50, "meat")), { name: "Meat & Seafood", amount: 50 });
+  assert.equal(most(line("Milk", 10, "dairy"), line("Soap", 50, null)), null); // most of it has no category
+  assert.equal(most(line("Beef", 50, "meat")), null); // the only one (RM 150 not on the lines isn't a category)
+  assert.equal(most(), null);
 }
 
 console.log("spending tests passed");

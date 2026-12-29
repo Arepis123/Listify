@@ -65,6 +65,11 @@ assert.equal(examples, 6);
 // search: English and Malay, whole questions, plurals, best match first
 const first = (q: string) => searchGuide(q)[0]?.howTo.id;
 assert.equal(first("budget"), "budget");
+assert.equal(first("shopping day"), "shopping-day");
+assert.equal(first("reminder"), "shopping-day");
+assert.equal(first("running low"), "running-low");
+assert.equal(first("nak habis"), "running-low");
+assert.equal(first("peringatan"), "shopping-day");
 assert.equal(first("bajet"), "budget");
 assert.equal(first("long receipts"), "long-receipt");
 assert.equal(first("two receipts"), "two-receipts");

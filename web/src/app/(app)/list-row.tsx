@@ -1,8 +1,10 @@
 import Link from "next/link";
 import { ChevronRight } from "lucide-react";
 import { money, shortDate } from "@/lib/format";
-import type { ListSummary } from "@/lib/lists";
+import { type ListSummary, shopDay } from "@/lib/lists";
+import { localDate } from "@/lib/spending";
 import { Badge } from "@/components/ui/badge";
+import { ShopDay } from "./shop-day";
 
 const STATUS: Record<ListSummary["status"], { label: string; variant: "default" | "secondary" | "outline" }> = {
   planning: { label: "Planning", variant: "secondary" },
@@ -17,6 +19,7 @@ export function ListRow({ list }: { list: ListSummary }) {
   const spent = list.list_items.reduce((s, i) => s + Number(i.line_total ?? 0), 0);
   const st = STATUS[list.status];
   const ready = list.receipts.some((r) => r.status === "review");
+  const day = shopDay(list);
   return (
     // "Receipt ready": straight to the review, that's what there is to do
     <Link href={ready ? `/lists/${list.id}/receipt` : `/lists/${list.id}`} className="flex items-center gap-3 px-4 py-3.5 transition-colors active:bg-muted">
@@ -29,6 +32,7 @@ export function ListRow({ list }: { list: ListSummary }) {
             : list.receipts.some((r) => r.status === "processing") && <Badge variant="outline" className="shrink-0">Reading receipt</Badge>}
         </div>
         <p className="text-muted-foreground mt-0.5 text-sm">
+          {day && <><ShopDay day={day} today={localDate(new Date().toISOString())} /> · </>}
           {list.status === "done"
             ? [shortDate(list.completed_at ?? list.created_at), list.store_name].filter(Boolean).join(" · ")
             : `${done} of ${total} items${list.store_name ? ` · ${list.store_name}` : ""}`}

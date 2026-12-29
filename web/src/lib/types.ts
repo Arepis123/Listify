@@ -23,6 +23,8 @@ export interface List {
   title: string;
   status: ListStatus;
   store_name: string | null;
+  /** the day it's for, yyyy-mm-dd: everyone is reminded that morning */
+  shop_on: string | null;
   created_at: string;
   completed_at: string | null;
 }

@@ -670,7 +670,10 @@ function NotifyMe() {
       setBusy(true);
       try {
         // receipts only: the other kinds stay as they were (Settings → Notifications)
-        const next = { receipts: true, lists: prefs?.lists ?? false, budget: prefs?.budget ?? false, updates: prefs?.updates ?? false };
+        const next: PushPrefs = {
+          receipts: true, lists: prefs?.lists ?? false, reminders: prefs?.reminders ?? false,
+          budget: prefs?.budget ?? false, updates: prefs?.updates ?? false,
+        };
         const s = await setPrefs(next);
         setState(s);
         setLocal(s === "on" ? next : null);
